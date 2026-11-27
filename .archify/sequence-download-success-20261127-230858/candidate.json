@@ -1,0 +1,9 @@
+{
+ "schema_version":1,"diagram_type":"sequence",
+ "meta":{"title":"一次 JAR 下载，谁返回什么？","subtitle":"成功路径：Hub 返回描述与原站地址，JAR 字节由原站直接交付。","locale":"zh-CN","viewBox":[1080,670],"column_fit":"spread","quality_profile":"showcase","output":".archify/sequence-download-success-20261127-230858/download-success.html"},
+ "participants":[{"id":"client","type":"frontend","label":"Maven 或 Gradle","sublabel":"下载客户端"},{"id":"hub","type":"backend","label":"Hub","sublabel":"描述与逐文件选源","explanation":"同一版本的主 JAR 和附件独立选源。配置和用途许可仍有效时，可沿用该文件已确认的选择；作者描述的实际引用或适用校验冲突时，不进入成功分支。"},{"id":"origin","type":"external","label":"获准的文件原站","sublabel":"提供所选 JAR"}],
+ "segments":[{"from":152,"to":245,"label":"读取描述"},{"from":270,"to":424,"label":"按文件选源"},{"from":452,"to":552,"label":"直连原站"}],
+ "messages":[{"id":"descriptor-get","from":"client","to":"hub","y":180,"label":"请求 POM 或 .module"},{"id":"descriptor-body","from":"hub","to":"client","y":225,"label":"200 · 返回描述正文","variant":"return"},{"id":"file-get","from":"client","to":"hub","y":300,"label":"请求目标 JAR","note":"Hub 核对当前配置和用途许可，按这个文件选源"},{"id":"file-location","from":"hub","to":"client","y":405,"label":"307 · 返回原站地址","variant":"return"},{"id":"origin-get","from":"client","to":"origin","y":480,"label":"跟随跳转，直接请求 JAR","variant":"emphasis"},{"id":"origin-body","from":"origin","to":"client","y":530,"label":"返回 JAR 字节","variant":"return"}],
+ "activations":[{"participant":"hub","from":180,"to":225},{"participant":"hub","from":300,"to":405},{"participant":"origin","from":480,"to":530}],
+ "cards":[{"dot":"cyan","title":"描述由 Hub 提供","items":["Maven 读取 POM；Gradle 可从作者的 .module 找到所需变体。"]},{"dot":"amber","title":"每个文件独立选择","items":["同一版本的主包和附件可以指向不同来源。"]},{"dot":"emerald","title":"Hub 不代理 JAR","items":["307 只返回地址；最后一次请求与响应发生在客户端和原站之间。"]}]
+} 
