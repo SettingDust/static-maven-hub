@@ -1,6 +1,5 @@
-# Local Archify validation receipts
-.archify/**/*.browser-check.json
-.archify/**/*.finalize.json
-.archify/**/*.finalize-summary.json
-.archify/**/*.delivery.json
-.archify/**/review-*/
+.archify
+hub.sqlite*
+.env
+.env.local
+node_modules/
