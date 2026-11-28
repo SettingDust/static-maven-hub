@@ -16,6 +16,14 @@
         {
           "type": "maven",
           "root": "http://example.invalid/check/"
+        },
+        {
+          "type": "modrinth",
+          "projectId": "fixtureMR01"
+        },
+        {
+          "type": "curseforge",
+          "modId": 42
         }
       ]
     }
