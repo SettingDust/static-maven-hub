@@ -37,7 +37,7 @@ test('complete package redirects only the exact JAR, preserves description bytes
     expect(redirect.destination).toBe(file('jar').url); expect(new RegExp(redirect.regex).test('/maven/'+base+'.jar')).toBe(true);
     for(const p of [base+'.jarx',base.replace('1.0','1Z0')+'.jar',base+'-sources.jar']) expect(new RegExp(redirect.regex).test('/maven/'+p)).toBe(false);
     expect(config.hosting.headers[0].headers[0].value).toContain('no-store');
-    expect(readdirSync(join(out,'public')).sort()).toEqual(['404.html','maven']);
+    expect(readdirSync(join(out,'public')).sort()).toEqual(['404.html','assets','browse','index.html','maven']);
     for(const [ext,bytes] of Object.entries(data)) {
       const path=join(out,'public/maven',file(ext).path);
       if(ext==='jar') expect(existsSync(path)).toBe(false); else expect(readFileSync(path)).toEqual(bytes);
@@ -45,7 +45,7 @@ test('complete package redirects only the exact JAR, preserves description bytes
     }
     await expect(build(manifest([]),send)).rejects.toThrow();
     const removed=await build(manifest([]),send,join(dir,'removed'));
-    expect(readdirSync(join(removed,'public'))).toEqual(['404.html']);
+    expect(readdirSync(join(removed,'public')).sort()).toEqual(['404.html','assets','index.html']);
     expect(JSON.parse(readFileSync(join(removed,'firebase.json'),'utf8')).hosting.redirects).toEqual([]);
     expect(readFileSync(join(out,'public/maven',file('pom').path))).toEqual(pom);
   });

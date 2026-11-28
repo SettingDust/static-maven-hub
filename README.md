@@ -58,6 +58,10 @@ Push-Location $out
 try { firebase emulators:start --only hosting --project demo-static-maven-hub } finally { Pop-Location }
 ```
 
+模拟器启动后，打开 `http://127.0.0.1:5000/` 搜索完整或部分坐标。点分组、构件、版本标签可直达相应目录，点击行空白进入构件；这些地址可以收藏和刷新。版本页列出本次打包的实际文件，点「校验值」可查看并分别复制 SHA-256 和 SHA-1。文件名仍指向原 `/maven/` 路径；仅点击 JAR 链接才会请求下载。
+
+右栏默认 Gradle Kotlin，可切换 Maven 并复制当前片段。首页和分组页提供仓库地址，项目页提供选中固定版本的依赖，版本页提供两者。片段使用当前站点地址；本机预览时不会指向正式站。没有主 JAR 时只给仓库配置与文件入口。没有已发布 release 标记时，项目侧栏标出按稳定顺序选中的固定版本，不将它当作最新版。
+
 [项目级示例](mappings/preloading-tricks-project.json) 与[旧版逐文件示例](mappings/preloading-tricks.json) 是两种输入：前者自动发现版本；后者固定 `3.7.3` 的两个描述和六个 JAR，可用同一条命令打包。建议使用不可变的作者内容；否则构建后原站换字节，客户端严格校验会失败。构建需要可达的作者 HTTPS 源；若网络要求代理，请按本机政策配置进程环境，勿将代理凭据写入 Git。
 
 版本发现以作者索引为准，不扫描或猜测历史目录。标准 `maven-metadata.xml` 确认缺失时才尝试同一坐标下的 `maven-metadata-local.xml`；限流或超时不能触发回退。示例所固定提交的后者列出 `3.7.4`，没有列出 `3.7.3`，v2 实际构建了索引中的 `3.7.4`，生成主包、`sources` 和四个 `platform-*` 的直跳规则，而非把旧 v1 的 `3.7.3` 算作自动发现。
@@ -67,7 +71,7 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 
 - **构建时**：只为清单中的文件获取完整 `200` 表示。JAR 流式计算摘要、检查常规单卷 ZIP 头尾（不支持 ZIP64），从不落盘。POM 仅支持 UTF-8、`project` 根、无 DTD；拒绝会引入额外仓库的 `repositories` 和 `pluginRepositories`，包括 profile 中的声明，但不限制主页、许可证和 SCM 链接。这是试点输入检查，而非完整 Maven 模型验证。Gradle 描述仅支持 UTF-8 GMM 1.1；单个描述上限 8 MiB，按作者字节原样保存，不重写变体。
 - 每个已选文件提供 `.sha1`（供 Maven `-C` 等客户端使用）与 `.sha256`。只探测同一作者 URL 的这两种摘要文件；只有 `404` 或 `410` 才按实际字节补算。摘要冲突、读取失败、限流、非文件错误页或不完整响应均不生成版本。GMM 的每个文件引用必须是安全相对路径且命中本版显式映射的 JAR；拒绝外站、查询、片段、未映射文件、`component.url` 或变体 `available-at` 跳转。所声明的 `size`、MD5、SHA-1/256/512 均须与实物一致。
-- **产物**：新目录包含 `firebase.json` 和 `public/`，后者仅有通用 `404.html`、已选描述、项目版本索引（v2）及摘要，不含 JAR。输出目录必须不存在，其父目录须已存在；构建在临时同级目录进行，输入或取源验证失败时清理，不覆盖上一个版本。
+- **产物**：新目录包含 `firebase.json` 和 `public/`；后者含首页、浏览深链接、同源样式/脚本、通用 `404.html`，以及原 `/maven/` 下的已选描述、项目版本索引（v2）及摘要，不含 JAR。输出目录必须不存在，其父目录须已存在；构建在临时同级目录进行，输入或取源验证失败时清理，不覆盖上一个版本。
 - **生效与撤销**：修改 Git、生成新目录、甚至发布失败，都不会切换当前有效版本。v2 从 `projects` 移除项目（全部撤下用 `projects: []`）；v1 移除对应文件。重新生成完整包，只有新 Hosting 发布成功且生效后，旧地址才应为 `404`。回退前逐文件检查，禁止恢复已停用 URL。
 
 ### 复验与上线门槛
@@ -75,6 +79,8 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 `bun test` 验证输入拒绝、逐字节保存/校验、失败清理及原动态仓库测试。`bun run scripts/firebase-smoke.ts` 使用本地 Hosting emulator 与可控 HTTPS 作者原站，不需要 Firebase 登录；需要 Bun、Firebase CLI、OpenSSL（如不在 PATH 可设置 `FIREBASE_BIN`、`OPENSSL_BIN`）。测量的是同一个本地地址跨多个完整发布包的 GET/HEAD、描述、摘要和停用效果，不代表线上 CDN 验收。
 
 增加 `--clients` 可在同一个受控原站样例上运行 Maven 和 Gradle 客户端；需要本地 JDK、Maven、Gradle。这验证客户端行为，不代表完整真实作者坐标、多来源九件 JAR 或线上环境已经验收。
+
+公开浏览界面的端到端复验：`bun run scripts/browse-smoke.ts --clients`。先空出 `127.0.0.1:5000`，准备上述工具、Node.js、Playwright Core 和匹配的 Chromium；需要时用 `PLAYWRIGHT_CORE` 和 `BROWSER_BIN` 指定本机安装位置。设置 `MAVEN_HOME` 或 `M2_HOME` 指向 Maven 安装目录。脚本从模拟器页面实际复制配置，用独立空缓存解析依赖，并保留浏览器和构建证据；不带 `--clients` 则跳过构建客户端复验。
 
 **缓存是上线阻断项。** 全路径使用 `glob: "**"` 配置 `Cache-Control: no-store, max-age=0`。Firebase CLI 15.37.0 模拟器中静态 `200` 与自定义 `404` 收到该头，临时 `302` 不带 `Cache-Control` 或 `Expires`，未声明新鲜期。这不是线上 CDN 证据。候选环境必须检查客户端/代理实收响应头，并用带持久 HTTP 缓存的普通客户端或代理先读启用版，再切换停用版：同 URL、不清缓存、不强制刷新，重试 JAR、描述、摘要均须 `404`，无旧字节、无 `Location`、原站零命中。已下载到 Maven/Gradle 本地离线仓库的副本不属于 HTTP 缓存撤销范围。未证实不会复用旧响应就不上线。
 

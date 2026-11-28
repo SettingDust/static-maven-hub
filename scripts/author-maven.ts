@@ -5,7 +5,7 @@ import {createHash} from 'node:crypto';
 type Entry={path:string,url:string};
 type Project={coordinate:string,sources:{type:'maven',root:string}[]};
 type Helpers={safeSegment:(s:string)=>boolean, root:(s:unknown)=>string,
-  sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<void>};
+  sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<unknown>};
 const keys=(v:unknown,k:string[])=>!!v && typeof v==='object' && !Array.isArray(v) && JSON.stringify(Object.keys(v).sort())===JSON.stringify(k.sort());
 function registrations(raw:unknown,h:Helpers) {
   if(!keys(raw,['version','projects']) || (raw as any).version!==2 || !Array.isArray((raw as any).projects))throw Error('Expected version 2 and projects');
@@ -69,6 +69,7 @@ function versionsFrom(xml:string,group:string,artifact:string,h:Helpers){
 }
 export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
   const projects=registrations(raw,h),files:Entry[]=[], indexes=new Map<string,Buffer>(),descriptors=new Map<string,Buffer>();
+  const reasons=new Map<string,string>();
   for(const {group,artifact,root} of projects){
     const ga=group.replaceAll('.','/')+'/'+artifact, path=ga+'/maven-metadata.xml',url=root+path;
     let indexPath=path,indexUrl=url,response=await request(indexUrl,'GET',send,true);
@@ -79,21 +80,22 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
     for(const alg of ['sha1','sha256'])await h.sidecar({path:indexPath,url:indexUrl},alg,createHash(alg).update(index).digest('hex'),send);
     const versions=versionsFrom(decode(index),group,artifact,h);
     for(const version of versions){
-      const prefix=`${ga}/${version}/`,stem=`${artifact}-${version}`,add=(name:string)=>files.push({path:prefix+name,url:root+prefix+name});
-      const jars=new Set([stem+'.jar']);add(stem+'.pom');
+      const prefix=`${ga}/${version}/`,stem=`${artifact}-${version}`;
+      const add=(name:string,reason:string)=>{files.push({path:prefix+name,url:root+prefix+name});reasons.set(prefix+name,reason);};
+      const jars=new Map([[stem+'.jar','作者版本索引中的标准主包']]);add(stem+'.pom','作者版本索引中的标准 POM');
       const moduleName=stem+'.module',moduleUrl=root+prefix+moduleName, mod=await request(moduleUrl,'GET',send,true);
       if(mod){const b=await bytes(mod,moduleUrl),g=JSON.parse(decode(b));if(g?.formatVersion!=='1.1'||!Array.isArray(g.variants))throw Error('Invalid Gradle metadata');
         for(const variant of g.variants){if(!variant || typeof variant!=='object' || ('files' in variant && !Array.isArray(variant.files)))throw Error('Invalid Gradle variant');
           for(const f of variant.files||[]){const name=f?.url;
             if(typeof name!=='string'||!h.safeSegment(name)||!(name===stem+'.jar'||(name.startsWith(stem+'-')&&name.endsWith('.jar')&&h.safeSegment(name.slice(stem.length+1,-4)))))throw Error('Gradle reference is not a same-version Maven JAR');
-            jars.add(name);}}
-        descriptors.set(moduleUrl,b);add(moduleName);}
-      const sources=stem+'-sources.jar';if(!jars.has(sources)){const r=await request(root+prefix+sources,'HEAD',send,true);if(r){await r.body?.cancel();jars.add(sources);}}
-      for(const name of jars)add(name);
+            if(!jars.has(name))jars.set(name,'Gradle module 声明的变体文件');}}
+        descriptors.set(moduleUrl,b);add(moduleName,'已获取同版本 Gradle module');}
+      const sources=stem+'-sources.jar';if(!jars.has(sources)){const r=await request(root+prefix+sources,'HEAD',send,true);if(r){await r.body?.cancel();jars.set(sources,'已确认存在的标准 sources 附件');}}
+      for(const [name,reason] of jars)add(name,reason);
     }
     // Only versions whose files pass materialization will become visible: the
     // containing release is committed atomically, never version by version.
     indexes.set(path,Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<metadata><groupId>${group}</groupId><artifactId>${artifact}</artifactId><versioning><versions>${versions.map(v=>`<version>${v}</version>`).join('')}</versions></versioning></metadata>\n`));
   }
-  return {manifest:{version:1,approvedRoots:projects.map(p=>p.root),files},indexes,descriptors};
+  return {manifest:{version:1,approvedRoots:projects.map(p=>p.root),files},indexes,descriptors,reasons};
 }

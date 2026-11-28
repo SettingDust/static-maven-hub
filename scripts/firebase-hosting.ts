@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {discoverProjects} from './author-maven';
+import {writeBrowse, type PublishedFile} from './public-browse';
 
 interface Entry { path: string; url: string }
 const part = /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$/;
@@ -58,19 +59,20 @@ function hasEntry(path: string) {
 }
 
 const algorithms=['sha1','sha256','sha512','md5'] as const;
-type Facts = {size:number, digests:Record<string,string>, refs?: Record<string,unknown>[]};
+type Facts = {size:number, digests:Record<string,string>, checked:string[], moduleChecks:Record<string,string[]>, refs?: Record<string,unknown>[]};
 function get(url:string, send:typeof fetch) {
   return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
 }
 async function verifySidecar(entry:Entry, alg:string, actual:string, send:typeof fetch) {
   const res=await get(entry.url+'.'+alg,send);
-  if ([404,410].includes(res.status)) {await res.body?.cancel(); return;}
+  if ([404,410].includes(res.status)) {await res.body?.cancel(); return false;}
   if (res.status!==200 || !res.body || res.headers.has('content-range')) {await res.body?.cancel(); throw Error(`Cannot verify ${entry.path}.${alg}: HTTP ${res.status}`);}
   const chunks:Uint8Array[]=[];let size=0;
   for await (const chunk of res.body) {size+=chunk.length;if(size>2048)throw Error('Oversized source checksum');chunks.push(chunk);}
   const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)).trim();
   const [digest, label, ...extra]=text.split(/\s+/);
   if(digest.toLowerCase()!==actual || extra.length || (label && label.replace(/^\*/,'')!==new URL(entry.url).pathname.split('/').at(-1))) throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
+  return true;
 }
 // Reject common error documents rather than publishing them as descriptors.
 // The pilot accepts UTF-8 POM XML (no DTD), plus Gradle GMM 1.1.
@@ -119,7 +121,7 @@ async function materialize(entry: Entry, pub: string, send: typeof fetch) {
   if (!size || (length!==null && (!/^\d+$/.test(length) || Number(length)!==size))) throw Error(`Incomplete representation: ${entry.path}`);
   const path = join(pub,'maven',entry.path);
   mkdirSync(dirname(path),{recursive:true});
-  const info: Facts={size,digests:Object.fromEntries(algorithms.map((a,i)=>[a,hashers[i].digest('hex')]))};
+  const info: Facts={size,checked:[],moduleChecks:{},digests:Object.fromEntries(algorithms.map((a,i)=>[a,hashers[i].digest('hex')]))};
   if(jar)checkJar(head,tail,size);
   else {
     const bytes=Buffer.concat(parts), text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
@@ -131,7 +133,7 @@ async function materialize(entry: Entry, pub: string, send: typeof fetch) {
         if(v.files===undefined)return []; if(!Array.isArray(v.files))throw Error('Invalid Gradle files');return v.files;});}
     writeFileSync(path,bytes);
   }
-  for(const alg of ['sha1','sha256']) {await verifySidecar(entry,alg,info.digests[alg],send); writeFileSync(path+'.'+alg,info.digests[alg]+'\n');}
+  for(const alg of ['sha1','sha256']) {if(await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg); writeFileSync(path+'.'+alg,info.digests[alg]+'\n');}
   return info;
 }
 
@@ -158,8 +160,17 @@ export async function generateHosting(manifestPath: string, output: string, send
       if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar'))throw Error(`Unsafe Gradle JAR reference: ${module}`);
       const selected=facts.get(module.slice(0,module.lastIndexOf('/')+1)+ref.url); if(!selected)throw Error(`Unmapped Gradle JAR: ${ref.url}`);
       if(ref.size!==undefined && ref.size!==selected.size)throw Error(`Gradle file size mismatch: ${ref.url}`);
-      for(const alg of algorithms) if(ref[alg]!==undefined && (typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg]))throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
+      for(const alg of algorithms) if(ref[alg]!==undefined){
+        if(typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg])throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
+        const sources=selected.moduleChecks[alg]??=[];if(!sources.includes(module))sources.push(module);
+      }
     }
+    const published:PublishedFile[]=files.map(entry=>{
+      const {size,digests,checked,moduleChecks}=facts.get(entry.path)!;
+      return {path:entry.path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
+        source:new URL(entry.url).host,reason:project?.reasons.get(entry.path)??'逐文件清单显式映射'};
+    });
+    writeBrowse(pub,published,project?.indexes);
     const redirects=files.filter(f=>f.path.endsWith('.jar')).map(f=>({
       regex:`^/maven/${f.path.replace(/[.+]/g,'\\$&')}$`, destination:f.url, type:302,
     }));

@@ -11,7 +11,6 @@ import {authorFixture,projectManifest,first,next,metadataPath} from '../tests/fi
 
 const site = 'http://127.0.0.1:5000', repo = site+'/maven/';
 const ga = 'org/example/demo/1.0/demo-1.0';
-const redirects = new Set([301,302,303,307,308]);
 const delay = (ms:number) => new Promise<void>(r => setTimeout(r,ms));
 const sha = (algo:string, data:Uint8Array) => createHash(algo).update(data).digest('hex');
 const noStore = (r:Response) => (r.headers.get('cache-control')||'').toLowerCase().split(',').some(d=>d.trim()==='no-store');
@@ -32,7 +31,7 @@ async function lease(dir:string) {
   }
   throw Error('Emulator probe timed out');
 }
-async function withHosting(dir:string,tmp:string,probe:()=>Promise<void>) {
+export async function withHosting(dir:string,tmp:string,probe:()=>Promise<void>) {
   const cli = process.env.FIREBASE_BIN || Bun.which('firebase');
   assert.ok(cli,'Install the Firebase CLI or set FIREBASE_BIN');
   const env = {...process.env, XDG_CONFIG_HOME:tmp, APPDATA:tmp, CI:'1', SMOKE_LEASE_DIR:dir};
@@ -111,7 +110,7 @@ async function smoke(tmp:string,clients:boolean) {
         assert.deepEqual(hits.slice(at),[], 'Hosting contacted origin before client redirect');
         if (f.ext.endsWith('.jar')) {
           if(label==='published') console.log(`${method} ${url} redirect Cache-Control=${res.headers.get('cache-control') ?? '(absent)'}`);
-          assert.ok(redirects.has(res.status),`${method} ${url}: ${res.status}`); assert.equal(res.headers.get('location'),source);
+          assert.equal(res.status,302,`${method} ${url}: ${res.status}`); assert.equal(res.headers.get('location'),source);
           checkRedirectCache(res);
           if(method==='HEAD') assert.equal(direct.length,0);
           const end=await request(url,{method}), bytes=Buffer.from(await end.arrayBuffer());
