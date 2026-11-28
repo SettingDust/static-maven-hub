@@ -14,10 +14,6 @@
       "coordinate": "trial.pagescms:MultiSourceCheck",
       "sources": [
         {
-          "type": "maven",
-          "root": "https://example.invalid/check/"
-        },
-        {
           "type": "modrinth",
           "projectId": "fixtureMR01"
         },
