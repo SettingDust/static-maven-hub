@@ -15,7 +15,7 @@
       "sources": [
         {
           "type": "maven",
-          "root": "https://repo.maven.apache.org/maven2/"
+          "root": "https://repo1.maven.org/maven2/"
         }
       ]
     }
