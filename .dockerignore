@@ -1,0 +1,7 @@
+**
+!src/
+src/**
+!src/admin.ts
+!src/consume.ts
+!src/store.ts
+!src/main.ts

@@ -1,0 +1,38 @@
+{
+  "version": 1,
+  "approvedRoots": ["https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/"],
+  "files": [
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.pom",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.pom"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.module",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.module"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3.jar"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-sources.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-sources.jar"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-fabric.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-fabric.jar"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-forge-modlauncher.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-forge-modlauncher.jar"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-neoforge-modlauncher.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-neoforge-modlauncher.jar"
+    },
+    {
+      "path": "settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-neoforge-fancy-mod-loader.jar",
+      "url": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/settingdust/preloading_tricks/PreloadingTricks/3.7.3/PreloadingTricks-3.7.3-platform-neoforge-fancy-mod-loader.jar"
+    }
+  ]
+}

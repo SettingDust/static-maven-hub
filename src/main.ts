@@ -31,6 +31,6 @@ if (import.meta.main) {
   if (!roots.length) throw Error('Set HUB_APPROVED_ROOTS to approved HTTPS base URLs');
   const approved = approval(roots);
   const store = new Store(process.env.HUB_DB || 'hub.sqlite');
-  const server = Bun.serve({hostname:'127.0.0.1',port:Number(process.env.HUB_PORT || 3080),fetch:handler(store,token,approved),error(){return new Response(null,{status:500})}});
+  const server = Bun.serve({hostname:process.env.HUB_HOST || '127.0.0.1',port:Number(process.env.HUB_PORT || 3080),fetch:handler(store,token,approved),error(){return new Response(null,{status:500})}});
   console.log(`Listening: ${server.url}`);
 }

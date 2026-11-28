@@ -1,0 +1,178 @@
+import { createHash } from 'node:crypto';
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import {discoverProjects} from './author-maven';
+
+interface Entry { path: string; url: string }
+const part = /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$/;
+function safeSegment(s: string) {
+  return part.test(s) && !s.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(s);
+}
+function exactKeys(o: unknown, names: string[]): boolean {
+  return !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).sort().join('\0') === names.sort().join('\0');
+}
+function source(input: unknown, root: boolean) {
+  if (typeof input !== 'string' || input !== input.trim() || !/^https:\/\/[A-Za-z0-9.-]+(?::\d+)?\/[A-Za-z0-9_.+/\-]*$/.test(input))
+    throw Error('Expected an uncredentialed HTTPS author URL without escapes, query or fragment');
+  const u = new URL(input);
+  const path = input.slice(input.indexOf('/',8));
+  if (root !== path.endsWith('/') || (path !== '/' && !path.slice(1, root ? -1 : undefined).split('/').every(safeSegment)))
+    throw Error('Unsafe source path; approved roots must end in /');
+  if (u.pathname !== path) throw Error('Noncanonical source path');
+  return u;
+}
+function entries(input: unknown): Entry[] {
+  if (!exactKeys(input,['version','approvedRoots','files'])) throw Error('Expected version, approvedRoots and files');
+  const {version, approvedRoots, files} = input as Record<string,unknown>;
+  if (version !== 1 || !Array.isArray(approvedRoots) || !Array.isArray(files)) throw Error('Invalid version 1 manifest');
+  const roots = approvedRoots.map(s=>source(s,true));
+  const occupied = new Map<string,string>(), directories = new Map<string,string>();
+  const result: Entry[] = [];
+  for (const item of files) {
+    if (!exactKeys(item,['path','url']) || typeof item.path !== 'string') throw Error('Expected per-file path and url');
+    const segments: string[] = item.path.split('/');
+    const [artifact, version, name] = segments.slice(-3);
+    if (segments.length < 4 || !segments.every(safeSegment) || !segments.slice(0,-3).every(s=>/^[A-Za-z0-9_-]+$/.test(s))) throw Error('Unsafe Maven path');
+    const ext = name.slice(name.lastIndexOf('.')+1), stem = `${artifact}-${version}`;
+    const classifier = name.slice(stem.length+1,-4);
+    if (!['jar','pom','module'].includes(ext) || !(name === `${stem}.${ext}` || (ext === 'jar' && name.startsWith(stem+'-') && safeSegment(classifier)))) throw Error('Not a supported Maven filename');
+    const url = source(item.url,false);
+    if (!url.pathname.endsWith('.'+ext) || !roots.some(r=>r.origin === url.origin && url.pathname.startsWith(r.pathname))) throw Error('Unapproved author source or mismatched file type');
+    for (let i=1;i<segments.length;i++) {
+      const dir=segments.slice(0,i).join('/'), key=dir.toLowerCase();
+      if (occupied.has(key) || (directories.has(key) && directories.get(key)!==dir)) throw Error('Conflicting Maven directory');
+      directories.set(key, dir);
+    }
+    for (const suffix of ['', '.sha1', '.sha256']) {
+      const path=item.path+suffix,key=path.toLowerCase();
+      if (occupied.has(key) || directories.has(key)) throw Error('Duplicate or conflicting Maven path');
+      occupied.set(key,path);
+    }
+    result.push({path:item.path,url:url.href});
+  }
+  return result;
+}
+
+function hasEntry(path: string) {
+  try { lstatSync(path); return true; } catch(e) { if ((e as NodeJS.ErrnoException).code==='ENOENT') return false; throw e; }
+}
+
+const algorithms=['sha1','sha256','sha512','md5'] as const;
+type Facts = {size:number, digests:Record<string,string>, refs?: Record<string,unknown>[]};
+function get(url:string, send:typeof fetch) {
+  return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
+}
+async function verifySidecar(entry:Entry, alg:string, actual:string, send:typeof fetch) {
+  const res=await get(entry.url+'.'+alg,send);
+  if ([404,410].includes(res.status)) {await res.body?.cancel(); return;}
+  if (res.status!==200 || !res.body || res.headers.has('content-range')) {await res.body?.cancel(); throw Error(`Cannot verify ${entry.path}.${alg}: HTTP ${res.status}`);}
+  const chunks:Uint8Array[]=[];let size=0;
+  for await (const chunk of res.body) {size+=chunk.length;if(size>2048)throw Error('Oversized source checksum');chunks.push(chunk);}
+  const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)).trim();
+  const [digest, label, ...extra]=text.split(/\s+/);
+  if(digest.toLowerCase()!==actual || extra.length || (label && label.replace(/^\*/,'')!==new URL(entry.url).pathname.split('/').at(-1))) throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
+}
+// Reject common error documents rather than publishing them as descriptors.
+// The pilot accepts UTF-8 POM XML (no DTD), plus Gradle GMM 1.1.
+function checkPom(text:string) {
+  const tokens=/<\?xml\s[^?]*\?>|<!--[\s\S]*?-->|<!\[CDATA\[[\s\S]*?\]\]>|<\/?[\w:.-]+(?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*\s*\/?>|[^<]+/gy;
+  const stack:string[]=[]; let root='',pos=0;
+  while(pos<text.length){tokens.lastIndex=pos;const t=tokens.exec(text)?.[0];if(!t)throw Error('Invalid POM XML');pos+=t.length;
+    if(t.startsWith('<!--') || (t.startsWith('<?xml') && !root))continue;
+    if(!t.startsWith('<') || t.startsWith('<![CDATA[')){if(!stack.length && t.trim())throw Error('Unexpected POM text');continue;}
+    const name=t.match(/^<\/?([\w:.-]+)/)![1];
+    if(['repositories','pluginRepositories'].includes(name.split(':').at(-1)!))throw Error('Additional Maven repositories are not supported');
+    if(t.startsWith('</')){if(stack.pop()!==name)throw Error('Unbalanced POM');}
+    else {if(!stack.length){if(root || name!=='project')throw Error('Expected Maven project');root=name;}if(!t.endsWith('/>'))stack.push(name);}
+  }
+  if(!root || stack.length)throw Error('Incomplete POM');
+}
+function checkJar(head:Buffer,tail:Buffer,size:number){
+  if(head.length!==4 || ![0x04034b50,0x06054b50].includes(head.readUInt32LE()))throw Error('Expected ZIP/JAR local header');
+  for(let i=tail.length-22;i>=0;i--){if(tail.readUInt32LE(i)!==0x06054b50 || i+22+tail.readUInt16LE(i+20)!==tail.length)continue;
+    const start=size-tail.length+i, count=tail.readUInt16LE(i+10), length=tail.readUInt32LE(i+12),offset=tail.readUInt32LE(i+16);
+    if(tail.readUInt32LE(i+4)===0 && count===tail.readUInt16LE(i+8) && offset+length===start && (count ? length>=count*46 && head.readUInt32LE()===0x04034b50 : start===0))return;
+  }throw Error('Missing or inconsistent ZIP/JAR end directory');
+}
+
+// No local descriptor paths, ambient credentials, or redirects. Digest the
+// exact selected representation at build time; never write JAR bytes to disk.
+async function materialize(entry: Entry, pub: string, send: typeof fetch) {
+  const jar = entry.path.endsWith('.jar');
+  const res = await get(entry.url,send);
+  if (res.status!==200 || res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
+    await res.body?.cancel(); throw Error(`Need a complete unencoded 200 response for ${entry.path} (received ${res.status})`);
+  }
+  const hashers=algorithms.map(a=>createHash(a)), parts: Uint8Array[] = [];
+  let head=Buffer.alloc(0), tail=Buffer.alloc(0);
+  let size = 0;
+  for await (const chunk of res.body) {
+    size += chunk.byteLength; for(const hash of hashers)hash.update(chunk);
+    if(jar){if(head.length<4)head=Buffer.concat([head,chunk.subarray(0,4-head.length)]);
+      const n=65557; tail=Buffer.concat([tail.subarray(Math.max(0,tail.length+chunk.length-n)),chunk.subarray(Math.max(0,chunk.length-n))]);}
+    if (!jar) {
+      if (size>8*1024*1024) throw Error(`Descriptor exceeds 8 MiB: ${entry.path}`);
+      parts.push(chunk);
+    }
+  }
+  const length=res.headers.get('content-length');
+  if (!size || (length!==null && (!/^\d+$/.test(length) || Number(length)!==size))) throw Error(`Incomplete representation: ${entry.path}`);
+  const path = join(pub,'maven',entry.path);
+  mkdirSync(dirname(path),{recursive:true});
+  const info: Facts={size,digests:Object.fromEntries(algorithms.map((a,i)=>[a,hashers[i].digest('hex')]))};
+  if(jar)checkJar(head,tail,size);
+  else {
+    const bytes=Buffer.concat(parts), text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
+    if(entry.path.endsWith('.pom'))checkPom(text);
+    else {const module=JSON.parse(text);if(module?.formatVersion!=='1.1' || !Array.isArray(module.variants))throw Error('Expected Gradle module metadata 1.1');
+      if(module.component && Object.hasOwn(module.component,'url'))throw Error('External Gradle component metadata is not supported');
+      info.refs=module.variants.flatMap((v:Record<string,unknown>)=>{
+        if(!v || typeof v!=='object' || Array.isArray(v) || Object.hasOwn(v,'available-at'))throw Error('External or invalid Gradle variant is not supported');
+        if(v.files===undefined)return []; if(!Array.isArray(v.files))throw Error('Invalid Gradle files');return v.files;});}
+    writeFileSync(path,bytes);
+  }
+  for(const alg of ['sha1','sha256']) {await verifySidecar(entry,alg,info.digests[alg],send); writeFileSync(path+'.'+alg,info.digests[alg]+'\n');}
+  return info;
+}
+
+export async function generateHosting(manifestPath: string, output: string, send = fetch): Promise<string> {
+  const dir=resolve(output);
+  if (hasEntry(dir)) throw Error('Output must be a new directory');
+  const input=JSON.parse(readFileSync(manifestPath,'utf8'));
+  const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar}):null;
+  const files=entries(project?.manifest??input);
+  // Reuse the exact module representation used for discovery; its sidecars
+  // and all referenced JAR bytes are independently checked by the v1 packer.
+  const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):send(url,init);}) as typeof fetch:send;
+  const staging=mkdtempSync(join(dirname(dir),'.hub-build-'));
+  try {
+    const pub=join(staging,'public'); mkdirSync(pub);
+    writeFileSync(join(pub,'404.html'),'<!doctype html><title>404</title>Not found\n');
+    const facts=new Map<string,Facts>();
+    for (const entry of files) facts.set(entry.path,await materialize(entry,pub,selectedFetch));
+    for (const [path,bytes] of project?.indexes??[]) {
+      const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
+      for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
+    }
+    for (const [module,info] of facts) for (const ref of info.refs||[]) {
+      if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar'))throw Error(`Unsafe Gradle JAR reference: ${module}`);
+      const selected=facts.get(module.slice(0,module.lastIndexOf('/')+1)+ref.url); if(!selected)throw Error(`Unmapped Gradle JAR: ${ref.url}`);
+      if(ref.size!==undefined && ref.size!==selected.size)throw Error(`Gradle file size mismatch: ${ref.url}`);
+      for(const alg of algorithms) if(ref[alg]!==undefined && (typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg]))throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
+    }
+    const redirects=files.filter(f=>f.path.endsWith('.jar')).map(f=>({
+      regex:`^/maven/${f.path.replace(/[.+]/g,'\\$&')}$`, destination:f.url, type:302,
+    }));
+    const config={hosting:{public:'public',headers:[{glob:'**',headers:[{key:'Cache-Control',value:'no-store, max-age=0'}]}],redirects},emulators:{hosting:{host:'127.0.0.1',port:5000},ui:{enabled:false}}};
+    writeFileSync(join(staging,'firebase.json'),JSON.stringify(config,null,2)+'\n');
+    if(hasEntry(dir)) throw Error('Output already exists');
+    renameSync(staging,dir);
+    return dir;
+  } catch(e) { rmSync(staging,{recursive:true,force:true}); throw e; }
+}
+
+if (import.meta.main) {
+  const [manifest, output, ...extra] = Bun.argv.slice(2);
+  if (!manifest || !output || extra.length) throw Error('Usage: bun run scripts/firebase-hosting.ts MANIFEST NEW_DIRECTORY');
+  console.log(await generateHosting(manifest,output));
+}
