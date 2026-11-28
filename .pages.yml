@@ -28,21 +28,38 @@ content:
             required: true
             pattern: '^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$'
           - name: sources
-            label: 作者 Maven 来源
-            type: object
+            label: 项目来源
+            type: block
+            blockKey: type
+            required: true
             list:
               min: 1
-              max: 1
-            fields:
-              - name: type
-                label: 来源类型
-                type: string
-                default: maven
-                readonly: true
-              - name: root
-                label: 作者 Maven 仓库根地址（HTTPS）
-                type: string
-                required: true
-                pattern:
-                  regex: '^https://[^\s/?#]+(?:/[^\s?#]*)?$'
-                  message: 请输入 HTTPS 仓库根地址。
+              collapsible: false
+            blocks:
+              - name: maven
+                label: 作者 Maven 仓库
+                fields:
+                  - name: root
+                    label: 仓库根地址（HTTPS）
+                    type: string
+                    required: true
+                    pattern:
+                      regex: '^https://[^\s/?#]+(?:/[^\s?#]*)?$'
+                      message: 请输入 HTTPS 仓库根地址。
+              - name: modrinth
+                label: Modrinth
+                fields:
+                  - name: projectId
+                    label: Modrinth 项目 ID
+                    type: string
+                    required: true
+              - name: curseforge
+                label: CurseForge
+                fields:
+                  - name: modId
+                    label: CurseForge 项目 ID（正整数）
+                    type: number
+                    required: true
+                    options:
+                      min: 1
+                      step: 1
