@@ -1,0 +1,65 @@
+settings:
+  content:
+    merge: true
+content:
+  - name: registrations
+    label: Maven 项目登记
+    type: file
+    path: mappings/preloading-tricks-project.json
+    format: json
+    operations:
+      create: false
+      rename: false
+      delete: false
+    fields:
+      - name: version
+        label: 登记格式版本
+        type: number
+        readonly: true
+        default: 2
+      - name: projects
+        label: 项目
+        type: object
+        list: true
+        fields:
+          - name: coordinate
+            label: Maven 坐标（groupId:artifactId）
+            type: string
+            required: true
+            pattern: '^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$'
+          - name: sources
+            label: 项目来源
+            type: block
+            blockKey: type
+            required: true
+            list:
+              min: 1
+              collapsible: false
+            blocks:
+              - name: maven
+                label: 作者 Maven 仓库
+                fields:
+                  - name: root
+                    label: 仓库根地址
+                    type: string
+                    required: true
+                    pattern:
+                      regex: '^https?://(?:\[[0-9A-Fa-f:.]+\]|[^\s/:?#@\[\]]+)(?::[0-9]+)?(?:/[^\s?#]*)?$'
+                      message: 请输入包含主机名的 HTTP 或 HTTPS 仓库根地址。
+              - name: modrinth
+                label: Modrinth
+                fields:
+                  - name: projectId
+                    label: Modrinth 项目 ID
+                    type: string
+                    required: true
+              - name: curseforge
+                label: CurseForge
+                fields:
+                  - name: modId
+                    label: CurseForge 项目 ID（正整数）
+                    type: number
+                    required: true
+                    options:
+                      min: 1
+                      step: 1
