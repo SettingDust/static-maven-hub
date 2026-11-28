@@ -40,12 +40,12 @@ content:
                 label: 作者 Maven 仓库
                 fields:
                   - name: root
-                    label: 仓库根地址（HTTPS）
+                    label: 仓库根地址
                     type: string
                     required: true
                     pattern:
-                      regex: '^https://[^\s/?#]+(?:/[^\s?#]*)?$'
-                      message: 请输入 HTTPS 仓库根地址。
+                      regex: '^https?://(?:\[[0-9A-Fa-f:.]+\]|[^\s/:?#@\[\]]+)(?::[0-9]+)?(?:/[^\s?#]*)?$'
+                      message: 请输入包含主机名的 HTTP 或 HTTPS 仓库根地址。
               - name: modrinth
                 label: Modrinth
                 fields:
