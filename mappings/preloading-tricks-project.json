@@ -15,7 +15,7 @@
       "sources": [
         {
           "type": "maven",
-          "root": "http://example.invalid/check/"
+          "root": "https://example.invalid/check/"
         },
         {
           "type": "modrinth",
