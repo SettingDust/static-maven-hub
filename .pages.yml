@@ -1,0 +1,48 @@
+settings:
+  content:
+    merge: true
+content:
+  - name: registrations
+    label: Maven 项目登记（试验）
+    type: file
+    path: mappings/preloading-tricks-project.json
+    format: json
+    operations:
+      create: false
+      rename: false
+      delete: false
+    fields:
+      - name: version
+        label: 登记格式版本
+        type: number
+        readonly: true
+        default: 2
+      - name: projects
+        label: 项目
+        type: object
+        list: true
+        fields:
+          - name: coordinate
+            label: Maven 坐标（groupId:artifactId）
+            type: string
+            required: true
+            pattern: '^[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+$'
+          - name: sources
+            label: 作者 Maven 来源
+            type: object
+            list:
+              min: 1
+              max: 1
+            fields:
+              - name: type
+                label: 来源类型
+                type: string
+                default: maven
+                readonly: true
+              - name: root
+                label: 作者 Maven 仓库根地址（HTTPS）
+                type: string
+                required: true
+                pattern:
+                  regex: '^https://[^\s/?#]+(?:/[^\s?#]*)?$'
+                  message: 请输入 HTTPS 仓库根地址。
