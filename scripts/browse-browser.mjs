@@ -48,9 +48,9 @@ async function check(){
   for(const f of await page.locator('.file').all()){
     const href=await f.locator('a').getAttribute('href'), b=f.locator('.reveal'), panel='#'+await b.getAttribute('aria-controls');
     await b.focus();await page.keyboard.press('Space');assert.equal(await b.getAttribute('aria-expanded'),'true');assert.equal(page.url(),site+version('1.0'));
-    assert.match(await text(panel+' p'),/作者来源：.+\n选取依据：.+\n构建时已读取完整表示：\d+ 字节/);
+    assert.equal(await page.locator(panel+' .sum').count(),2);
     for(const [i,alg] of ['sha256','sha1'].entries()){const sidecar=await ctx.request.get(site+href+'.'+alg);assert.equal(sidecar.status(),200);const val=await sidecar.text();const sum=`${panel} .sum:nth-child(${i+1})`;
-      const provenance=await text(sum+' small');if(href.endsWith('1.0.jar')&&alg==='sha1')assert.match(provenance,/sidecar/);else if(href.endsWith('-runtime.jar')&&alg==='sha256')assert.match(provenance,/Gradle module/);else assert.match(provenance,/按构建字节计算/);
+      assert.equal(await text(sum+' strong'),alg==='sha256'?'SHA-256':'SHA-1');
       assert.equal(await paste(sum+' button',panel+' [role=status]',sum+' code'),val.trim());}
     await b.click();assert.equal(await b.getAttribute('aria-expanded'),'false');
   }

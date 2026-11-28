@@ -1,0 +1,87 @@
+name: Static Maven candidate
+
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_candidate:
+        description: Build the reviewed author mapping on the approved protected branch
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  controlled:
+    if: vars.STATIC_ACTIONS_FREE_VERIFIED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14.3'
+          cache-disabled: true
+      - name: Prepare local Hosting and Chromium tools
+        shell: bash
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/smoke-tools"
+          npm install --prefix "$tools" --no-audit --no-fund firebase-tools@15.37.0 playwright-core@1.55.0
+          "$tools/node_modules/.bin/playwright-core" install --with-deps chromium
+          echo "PLAYWRIGHT_CORE=$tools/node_modules/playwright-core" >> "$GITHUB_ENV"
+          echo "FIREBASE_BIN=$tools/node_modules/.bin/firebase" >> "$GITHUB_ENV"
+          # The local probe compiles against Maven's plugin API jars.
+          mvn_home=$(mvn --version | sed -n 's/^Maven home: //p')
+          test -d "$mvn_home/lib"
+          echo "MAVEN_HOME=$mvn_home" >> "$GITHUB_ENV"
+          openssl version
+          gradle --version
+      - run: bun test
+      - run: bun run scripts/firebase-smoke.ts --clients
+      - run: bun run scripts/browse-smoke.ts --clients
+
+  candidate:
+    needs: controlled
+    if: >-
+      github.event_name == 'workflow_dispatch' && inputs.build_candidate &&
+      vars.STATIC_ACTIONS_FREE_VERIFIED == 'true' && github.ref_type == 'branch' &&
+      github.ref_protected && github.ref == vars.STATIC_RELEASE_REF
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - name: Build and verify the same candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/static-candidate"
+          bun run scripts/candidate.ts mappings/preloading-tricks-project.json "$out"
+          bun run scripts/candidate.ts verify "$out"
+          test "$(du --apparent-size -sb "$out" | cut -f1)" -le 67108864
+          sha256sum "$out/hosting.tar" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: static-candidate-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/static-candidate/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

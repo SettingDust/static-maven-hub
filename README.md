@@ -1,6 +1,6 @@
 # Static Maven Hub
 
-目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。当前可本地运行两种实现：Bun + SQLite 的单源动态仓库，以及**无需常驻服务的单作者 Firebase Hosting 静态发布包**。尚未部署或创建云资源。
+目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。当前可本地运行两种实现：Bun + SQLite 的单源动态仓库，以及**无需常驻服务的单作者 Firebase Hosting 静态发布包**。当前定稿尚未部署。
 
 目标用法是只登记**项目坐标和来源**。例如，Preloading Tricks 保留作者 Maven 坐标，同时关联作者仓库与 Modrinth 项目。生成时，各来源适配器发现版本与文件，按同一原始版本逐文件选源，生成可发布的元数据和跳转表。作者已有的文件优先，查询失败不当作缺失。维护者不必填写版本、附件类型或文件 URL。
 
@@ -73,6 +73,21 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 - 每个已选文件提供 `.sha1`（供 Maven `-C` 等客户端使用）与 `.sha256`。只探测同一作者 URL 的这两种摘要文件；只有 `404` 或 `410` 才按实际字节补算。摘要冲突、读取失败、限流、非文件错误页或不完整响应均不生成版本。GMM 的每个文件引用必须是安全相对路径且命中本版显式映射的 JAR；拒绝外站、查询、片段、未映射文件、`component.url` 或变体 `available-at` 跳转。所声明的 `size`、MD5、SHA-1/256/512 均须与实物一致。
 - **产物**：新目录包含 `firebase.json` 和 `public/`；后者含首页、浏览深链接、同源样式/脚本、通用 `404.html`，以及原 `/maven/` 下的已选描述、项目版本索引（v2）及摘要，不含 JAR。输出目录必须不存在，其父目录须已存在；构建在临时同级目录进行，输入或取源验证失败时清理，不覆盖上一个版本。
 - **生效与撤销**：修改 Git、生成新目录、甚至发布失败，都不会切换当前有效版本。v2 从 `projects` 移除项目（全部撤下用 `projects: []`）；v1 移除对应文件。重新生成完整包，只有新 Hosting 发布成功且生效后，旧地址才应为 `404`。回退前逐文件检查，禁止恢复已停用 URL。
+
+### 生成可核对的候选包（不部署）
+
+在仓库根目录执行，输出必须是尚不存在的目录：
+
+```powershell
+$candidate = Join-Path $env:TEMP ('hub-candidate-' + [guid]::NewGuid().ToString('N'))
+bun run scripts/candidate.ts mappings/preloading-tricks-project.json $candidate
+if ($LASTEXITCODE -ne 0) { throw '候选包生成失败' }
+bun run scripts/candidate.ts verify $candidate
+```
+
+`hosting.tar` 包含整个站点配置和静态文件；同目录的 `candidate.json` 记录来源和摘要。单独保存从可信构建记录获得的包摘要，晋级时比对。仅校验同目录的包和清单不能证明来源可信，工作区打包器的演练也不代表受审发布。远端运行的条件和隔离站验收见[静态发布计划](docs/plans/static-release.md)。
+
+工作流默认不分配 runner。核实 Actions 月度用量上界且超限不会付费后，才可另行授权设置 `STATIC_ACTIONS_FREE_VERIFIED=true`。PR 仅运行受控回归；构建真实候选还要求手动选择 `build_candidate`，且当前受保护分支精确匹配 `STATIC_RELEASE_REF`（完整 `refs/heads/...`）。受控回归和候选作业分别限时 30、15 分钟，产物最多 64 MiB、保留一天。这些单次限制不能代替账户的月度核算。
 
 ### 复验与上线门槛
 
