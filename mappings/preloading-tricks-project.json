@@ -9,15 +9,6 @@
           "root": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/"
         }
       ]
-    },
-    {
-      "coordinate": "trial.pagescms:RegistrationCheck",
-      "sources": [
-        {
-          "type": "maven",
-          "root": "https://repo1.maven.org/maven2/"
-        }
-      ]
     }
   ]
 }
