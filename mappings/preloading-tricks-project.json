@@ -15,7 +15,7 @@
       "sources": [
         {
           "type": "maven",
-          "root": "https://example.invalid/repo/ps"
+          "root": "http://example.invalid/check/"
         }
       ]
     }
