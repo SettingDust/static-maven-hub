@@ -7,14 +7,14 @@ const manifest = 'mappings/projects.json';
 test('only main pushes changing deployment inputs trigger validation', () => {
   expect(workflow.name).toBe('Manifest live');
   expect(workflow.on).toEqual({push: {branches: ['main'], paths: [
-    manifest, 'scripts/**', 'package.json', 'bun.lock*', '.github/workflows/manifest-live.yml',
+    manifest, 'scripts/**', 'package.json', 'bun.lock*', 'bunfig.toml', '.env', '.env.*', '.github/workflows/manifest-live.yml',
   ]}});
   const matches = (event: string, branch: string, paths: string[]) => {
     const filter = workflow.on[event];
     return !!filter && filter.branches.includes(branch) && paths.some(path =>
       filter.paths.some((pattern: string) => new Bun.Glob(pattern).match(path)));
   };
-  for (const path of [manifest, 'scripts/a.ts', 'scripts/sub/a.ts', 'package.json', 'bun.lock', 'bun.lockb', '.github/workflows/manifest-live.yml'])
+  for (const path of [manifest, 'scripts/a.ts', 'scripts/sub/a.ts', 'package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', '.env', '.env.production', '.github/workflows/manifest-live.yml'])
     expect(matches('push', 'main', ['README.md', path])).toBe(true);
   for (const event of ['pull_request', 'pull_request_target', 'workflow_dispatch', 'workflow_run'])
     expect(matches(event, 'main', [manifest])).toBe(false);
@@ -47,7 +47,7 @@ test('read-only validation requires an ordinary push and verifies its revision a
   expect(change.run).toContain('"$(git rev-parse HEAD)" == "$GITHUB_SHA"');
   expect(change.run).toContain('git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"');
   expect(change.run).toContain('git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA" --');
-  expect(change.run).toContain(`"$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' .github/workflows/manifest-live.yml`);
+  expect(change.run).toContain(`"$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' .github/workflows/manifest-live.yml`);
   expect(change.run).toContain('[[ -n "$changed" && -f "$manifest" && ! -L "$manifest" ]]');
   expect(change['continue-on-error']).toBeUndefined();
   expect(change.if).toBeUndefined();

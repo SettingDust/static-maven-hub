@@ -28,7 +28,7 @@ beforeAll(() => {
   git(origin, 'add', '.'); git(origin, 'commit', '-qm', 'validated script-only push'); head = git(origin, 'rev-parse', 'HEAD');
   workflowBlob = git(origin, 'rev-parse', `HEAD:${workflow}`);
   writeFileSync(join(origin, 'README.md'), 'docs\n'); git(origin, 'add', '.'); git(origin, 'commit', '-qm', 'unrelated docs push'); current = git(origin, 'rev-parse', 'HEAD');
-  for (const path of [manifest, workflow, 'scripts/build.ts', 'package.json', 'bun.lock', 'bun.lockb']) {
+  for (const path of [manifest, workflow, 'scripts/build.ts', 'package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml']) {
     git(origin, 'switch', '-q', '--detach', current);
     writeFileSync(join(origin, path), 'changed\n'); git(origin, 'add', '.'); git(origin, 'commit', '-qm', path);
     changed.set(path, git(origin, 'rev-parse', 'HEAD'));
@@ -83,7 +83,7 @@ exit ([int]$env:POLL_PUBLISH_EXIT)
   return { mirror, routes, run, job, jobs, receipt, calls, queries, tick };
 }
 
-for (const path of [manifest, workflow, 'scripts/build.ts', 'package.json', 'bun.lock', 'bun.lockb', 'revert']) {
+for (const path of [manifest, workflow, 'scripts/build.ts', 'package.json', 'bun.lock', 'bun.lockb', 'bunfig.toml', 'revert']) {
   test(`poll refuses a later deployable change: ${path}`, () => {
     const f = fixture(changed.get(path)!); const p = f.tick();
     assert.equal(p.status, 0, p.log);

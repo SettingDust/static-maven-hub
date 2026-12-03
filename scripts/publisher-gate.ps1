@@ -1,7 +1,7 @@
 # Installed by an administrator alongside both entry points, never sourced from a candidate.
 $PublisherRepo = 'SettingDust/static-maven-hub'
 $PublisherWorkflow = '.github/workflows/manifest-live.yml'
-$PublisherPaths = @('mappings/projects.json','scripts','package.json',':(top,glob)bun.lock*',$PublisherWorkflow)
+$PublisherPaths = @('mappings/projects.json','scripts','package.json',':(top,glob)bun.lock*','bunfig.toml','.env',':(top,glob).env.*',$PublisherWorkflow)
 
 function PublisherApi($gh, [string]$path) {
     $result = & $gh api --hostname github.com -H 'Cache-Control: no-cache' "repos/$PublisherRepo/$path"

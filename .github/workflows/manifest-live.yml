@@ -8,6 +8,9 @@ on:
       - scripts/**
       - package.json
       - bun.lock*
+      - bunfig.toml
+      - .env
+      - '.env.*'
       - .github/workflows/manifest-live.yml
 
 permissions:
@@ -43,7 +46,7 @@ jobs:
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
           changed=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA" -- \
-            "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' .github/workflows/manifest-live.yml)
+            "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' .github/workflows/manifest-live.yml)
           [[ -n "$changed" && -f "$manifest" && ! -L "$manifest" ]]
           jq -e '.version == 2 and (.projects | type == "array")' "$manifest" > /dev/null
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
