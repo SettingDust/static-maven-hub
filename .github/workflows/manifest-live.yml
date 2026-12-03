@@ -1,0 +1,49 @@
+name: Manifest live
+
+on:
+  push:
+    branches: [main]
+    paths: [mappings/preloading-tricks-project.json]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: manifest-live-main
+  cancel-in-progress: false
+
+jobs:
+  validate:
+    # The independent publisher requires success for this exact job and attempt.
+    name: Validate manifest
+    if: >-
+      github.repository == 'SettingDust/static-maven-hub' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && github.ref_protected &&
+      !github.event.deleted && !github.event.created && !github.event.forced &&
+      vars.STATIC_LIVE_ENABLED == 'true' && vars.STATIC_ACTIONS_FREE_VERIFIED == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Confirm the pushed manifest changed
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          manifest=mappings/preloading-tricks-project.json
+          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
+          changed=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA" -- "$manifest")
+          [[ "$changed" == "$manifest" && -f "$manifest" && ! -L "$manifest" ]]
+          jq -e '.version == 2 and (.projects | type == "array")' "$manifest" > /dev/null
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+      - name: Run controlled tests
+        run: bun test tests/manifest-live.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
