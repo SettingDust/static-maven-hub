@@ -62,7 +62,7 @@ test('confirmed missing GA index falls back to same-root local index; throttling
 
 test('project registration rejects per-file knobs and unsupported sources before contacting origin',()=>fixture(async({manifest,a,temp,build})=>{
   const p=projectManifest(root).projects[0];
-  for(const projects of [[{...p,version:'1.0'}],[{...p,files:[]}],[{...p,coordinate:'org.example:demo:1.0'}],[{...p,sources:[{type:'modrinth',projectId:'demo'}]}],[{...p,sources:[{type:'maven',root:'http://author.example/'}]}],[p,p]]){
+  for(const projects of [[{...p,version:'1.0'}],[{...p,files:[]}],[{...p,coordinate:'org.example:demo:1.0'}],[{...p,sources:[{type:'modrinth',projectId:'../demo'}]}],[{...p,sources:[{type:'maven',root:'http://author.example/'}]}],[p,p]]){
     writeFileSync(manifest,JSON.stringify({version:2,projects}));await expect(build('bad')).rejects.toThrow();
     expect(a.hits).toHaveLength(0);expect(readdirSync(temp)).toEqual(['projects.json']);
   }

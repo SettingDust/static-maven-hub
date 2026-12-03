@@ -14,7 +14,8 @@ const esc=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAl
 const hex=(s:string)=>Buffer.from(s).toString('hex').match(/.{1,240}/g)!.join('/x-');
 const groupUrl=(g:string)=>`/browse/g-${hex(g)}/`;
 const projectUrl=(g:string,a:string)=>`${groupUrl(g)}a-${hex(a)}/`;
-const versionUrl=(r:Release)=>`${projectUrl(r.group,r.artifact)}v-${hex(r.version)}/`;
+export const browseVersionUrl=(group:string,artifact:string,version:string)=>`${projectUrl(group,artifact)}v-${hex(version)}/`;
+const versionUrl=(r:Release)=>browseVersionUrl(r.group,r.artifact,r.version);
 const gav=(r:Release)=>[r.group,r.artifact,r.version].join(':');
 const basename=(f:PublishedFile)=>f.path.split('/').at(-1)!;
 const hasMain=(r:Release)=>r.files.some(f=>basename(f)===`${r.artifact}-${r.version}.jar`);

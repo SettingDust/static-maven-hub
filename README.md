@@ -1,6 +1,6 @@
 # Static Maven Hub
 
-目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。当前可本地运行两种实现：Bun + SQLite 的单源动态仓库，以及**无需常驻服务的单作者 Firebase Hosting 静态发布包**。当前定稿尚未部署。
+目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。正式 Firebase Hosting 试点提供单作者 Maven 仓库；本地 Bun + SQLite 动态入口保持独立。Modrinth 和 CurseForge 的变更仅用于本地静态候选构建，不会自动部署到正式站。
 
 目标用法是只登记**项目坐标和来源**。例如，Preloading Tricks 保留作者 Maven 坐标，同时关联作者仓库与 Modrinth 项目。生成时，各来源适配器发现版本与文件，按同一原始版本逐文件选源，生成可发布的元数据和跳转表。作者已有的文件优先，查询失败不当作缺失。维护者不必填写版本、附件类型或文件 URL。
 
@@ -44,7 +44,7 @@ curl.exe -I "$hub/maven/settingdust/preloading_tricks/PreloadingTricks/3.7.3/Pre
 }
 ```
 
-本阶段只支持单作者 Maven 来源，不会把 Modrinth 或 CurseForge 当作 Maven 仓库。生成器读取坐标下的版本索引，逐版检查主包、描述和可识别的附件；`.module` 可声明变体，还会检查标准 `sources` 附件。没有发布记录或描述依据时，不保证发现任意命名的附件。发布包包含版本索引、合格描述、摘要及逐文件跳转。使用者只配置 Firebase 的 `/maven/`；JAR 直接从获准作者原站下载，线上不运行适配器或 Bun。
+单作者登记沿用原构建命令：生成器读取坐标下的版本索引，检查主包、作者描述、`.module` 引用和标准 `sources` 附件。平台登记改用[平台候选构建与本地验收](docs/plans/platform-local-acceptance.md)中的命令；Modrinth 和 CurseForge 通过各自的 API 发现文件，不作为 Maven 仓库扫描。使用者仍只配置 Firebase 的 `/maven/`，JAR 从获准原站下载。
 
 ### 本地生成（不会发布）
 

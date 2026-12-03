@@ -1,13 +1,15 @@
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import {discoverProjects} from './author-maven';
+import {discoverProjects} from './platform-projects';
+import {writePlatformSelections} from './platform-state';
+import type {PlatformFile} from './platform-api';
 import {writeBrowse, type PublishedFile} from './public-browse';
 
 interface Entry { path: string; url: string }
 const part = /^[A-Za-z0-9_+-][A-Za-z0-9_.+-]*$/;
 function safeSegment(s: string) {
-  return part.test(s) && !s.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(s);
+  return typeof s==='string' && s.length<=255 && part.test(s) && !s.endsWith('.') && !/^(con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\.|$)/i.test(s);
 }
 function exactKeys(o: unknown, names: string[]): boolean {
   return !!o && typeof o === 'object' && !Array.isArray(o) && Object.keys(o).sort().join('\0') === names.sort().join('\0');
@@ -27,7 +29,6 @@ function entries(input: unknown): Entry[] {
   const {version, approvedRoots, files} = input as Record<string,unknown>;
   if (version !== 1 || !Array.isArray(approvedRoots) || !Array.isArray(files)) throw Error('Invalid version 1 manifest');
   const roots = approvedRoots.map(s=>source(s,true));
-  const occupied = new Map<string,string>(), directories = new Map<string,string>();
   const result: Entry[] = [];
   for (const item of files) {
     if (!exactKeys(item,['path','url']) || typeof item.path !== 'string') throw Error('Expected per-file path and url');
@@ -39,19 +40,23 @@ function entries(input: unknown): Entry[] {
     if (!['jar','pom','module'].includes(ext) || !(name === `${stem}.${ext}` || (ext === 'jar' && name.startsWith(stem+'-') && safeSegment(classifier)))) throw Error('Not a supported Maven filename');
     const url = source(item.url,false);
     if (!url.pathname.endsWith('.'+ext) || !roots.some(r=>r.origin === url.origin && url.pathname.startsWith(r.pathname))) throw Error('Unapproved author source or mismatched file type');
-    for (let i=1;i<segments.length;i++) {
-      const dir=segments.slice(0,i).join('/'), key=dir.toLowerCase();
-      if (occupied.has(key) || (directories.has(key) && directories.get(key)!==dir)) throw Error('Conflicting Maven directory');
-      directories.set(key, dir);
-    }
-    for (const suffix of ['', '.sha1', '.sha256']) {
-      const path=item.path+suffix,key=path.toLowerCase();
-      if (occupied.has(key) || directories.has(key)) throw Error('Duplicate or conflicting Maven path');
-      occupied.set(key,path);
-    }
     result.push({path:item.path,url:url.href});
   }
   return result;
+}
+function validateTree(paths:Iterable<string>){
+  const occupied=new Set<string>(),directories=new Map<string,string>();
+  for(const p of paths){
+    const segments=p.split('/');if(!segments.every(safeSegment))throw Error('Unsafe Maven path');
+    for(let i=1;i<segments.length;i++){
+      const dir=segments.slice(0,i).join('/'),key=dir.toLowerCase();
+      if(occupied.has(key) || (directories.has(key) && directories.get(key)!==dir))throw Error('Conflicting Maven directory');
+      directories.set(key,dir);
+    }
+    for(const suffix of ['', '.sha1', '.sha256']){
+      const key=(p+suffix).toLowerCase();if(occupied.has(key) || directories.has(key))throw Error('Duplicate or conflicting Maven path');occupied.add(key);
+    }
+  }
 }
 
 function hasEntry(path: string) {
@@ -99,7 +104,7 @@ function checkJar(head:Buffer,tail:Buffer,size:number){
 
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
-async function materialize(entry: Entry, pub: string, send: typeof fetch) {
+async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile){
   const jar = entry.path.endsWith('.jar');
   const res = await get(entry.url,send);
   if (res.status!==200 || res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
@@ -133,7 +138,17 @@ async function materialize(entry: Entry, pub: string, send: typeof fetch) {
         if(v.files===undefined)return []; if(!Array.isArray(v.files))throw Error('Invalid Gradle files');return v.files;});}
     writeFileSync(path,bytes);
   }
-  for(const alg of ['sha1','sha256']) {if(await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg); writeFileSync(path+'.'+alg,info.digests[alg]+'\n');}
+  if(platform){
+    if(platform.size!==undefined && platform.size!==size)throw Error('Platform size mismatch: '+entry.path);
+    for(const [alg,digest] of Object.entries(platform.hashes)){
+      if(!Object.hasOwn(info.digests,alg) || digest.toLowerCase()!==info.digests[alg])throw Error(`Platform ${alg} mismatch: ${entry.path}`);
+      info.checked.push(alg);
+    }
+  }
+  for(const alg of ['sha1','sha256']){
+    if(!platform && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
+    writeFileSync(path+'.'+alg,info.digests[alg]+'\n',{flag:'wx'});
+  }
   return info;
 }
 
@@ -142,7 +157,8 @@ export async function generateHosting(manifestPath: string, output: string, send
   if (hasEntry(dir)) throw Error('Output must be a new directory');
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
   const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar}):null;
-  const files=entries(project?.manifest??input);
+  const files=project?.files??entries(input);
+  validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexes.keys()??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
   const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):send(url,init);}) as typeof fetch:send;
@@ -151,7 +167,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     const pub=join(staging,'public'); mkdirSync(pub);
     writeFileSync(join(pub,'404.html'),'<!doctype html><title>404</title>Not found\n');
     const facts=new Map<string,Facts>();
-    for (const entry of files) facts.set(entry.path,await materialize(entry,pub,selectedFetch));
+    for (const entry of files) facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));
     for (const [path,bytes] of project?.indexes??[]) {
       const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
       for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
@@ -170,6 +186,12 @@ export async function generateHosting(manifestPath: string, output: string, send
       return {path:entry.path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
         source:new URL(entry.url).host,reason:project?.reasons.get(entry.path)??'逐文件清单显式映射'};
     });
+    for(const [path,bytes] of project?.generated??[]){
+      const dest=join(pub,'maven',path);mkdirSync(dirname(dest),{recursive:true});writeFileSync(dest,bytes,{flag:'wx'});
+      const sum=(alg:string)=>createHash(alg).update(bytes).digest('hex'),sha1=sum('sha1'),sha256=sum('sha256');
+      writeFileSync(dest+'.sha1',sha1+'\n',{flag:'wx'});writeFileSync(dest+'.sha256',sha256+'\n',{flag:'wx'});
+      published.push({path,size:bytes.length,sha1,sha256,checked:[],source:'仓库生成',reason:'仅平台来源的薄 POM'});
+    }
     writeBrowse(pub,published,project?.indexes);
     const redirects=files.filter(f=>f.path.endsWith('.jar')).map(f=>({
       regex:`^/maven/${f.path.replace(/[.+]/g,'\\$&')}$`, destination:f.url, type:302,
@@ -177,6 +199,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     const config={hosting:{public:'public',headers:[{glob:'**',headers:[{key:'Cache-Control',value:'no-store, max-age=0'}]}],redirects},emulators:{hosting:{host:'127.0.0.1',port:5000},ui:{enabled:false}}};
     writeFileSync(join(staging,'firebase.json'),JSON.stringify(config,null,2)+'\n');
     if(hasEntry(dir)) throw Error('Output already exists');
+    if(project?.hasPlatforms)writePlatformSelections(project.choices);
     renameSync(staging,dir);
     return dir;
   } catch(e) { rmSync(staging,{recursive:true,force:true}); throw e; }

@@ -1,7 +1,8 @@
 import {createHash} from 'node:crypto';
 import {execFileSync} from 'node:child_process';
-import {lstatSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync} from 'node:fs';
-import {dirname, join, resolve} from 'node:path';
+import {lstatSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync} from 'node:fs';
+import {basename, dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
+import {childEnvironment, parseObject, validateChoices, type Choices} from './platform-state';
 import {tmpdir} from 'node:os';
 
 const sha = (b: Buffer) => createHash('sha256').update(b).digest('hex');
@@ -20,17 +21,20 @@ function collect(dir: string, prefix = ''): string[] {
     check(e.isFile(), `Unexpected file type: ${path}`); return [path];
   });
 }
+function ustarParts(path:string) {
+  if(!safe(path) || !(path==='firebase.json' || path.startsWith('public/'))) return undefined;
+  if(path.length<=100) return {name:path,prefix:''};
+  const split=path.indexOf('/',path.length-101);
+  if(split<=0 || split>155 || path.length-split-1>100) return undefined;
+  return {name:path.slice(split+1),prefix:path.slice(0,split)};
+}
+export function canArchivePath(path:string):boolean { return !!ustarParts(path); }
 // A canonical POSIX ustar header: regular files only, fixed mode/uid/gid/time.
 // Verification compares the entire header, including type, name and checksum.
 function header({path,size}: Entry) {
-  check(safe(path) && (path==='firebase.json' || path.startsWith('public/')), `Unexpected hosting path: ${path}`);
+  const parts=ustarParts(path); check(parts,`Unexpected hosting path: ${path}`);
+  const {name,prefix}=parts;
   check(Number.isSafeInteger(size) && size>=0 && size<8**11,'Invalid tar file size');
-  let name=path, prefix='';
-  if(name.length>100) {
-    const split=path.indexOf('/',path.length-101);
-    check(split>0 && split<=155 && path.length-split-1<=100, `Path exceeds ustar limit: ${path}`);
-    prefix=path.slice(0,split); name=path.slice(split+1);
-  }
   const h=Buffer.alloc(512), oct=(n:number,width:number)=>n.toString(8).padStart(width-1,'0')+'\0';
   h.write(name,0); h.write(oct(0o644,8),100); h.write(oct(0,8),108); h.write(oct(0,8),116);
   h.write(oct(size,12),124); h.write(oct(0,12),136); h.fill(32,148,156); h.write('0',156);
@@ -38,7 +42,8 @@ function header({path,size}: Entry) {
   h.write(oct(h.reduce((a,b)=>a+b,0),7)+' ',148); return h;
 }
 const padding=(n:number)=>(512-n%512)%512;
-export function packSite(site:string, out:string, provenance:Provenance) {
+type SelectionInput = {site:string; choices:Choices};
+export function packSite(site:string, out:string, provenance:Provenance, selected?:SelectionInput) {
   const files:Entry[]=[], chunks:Buffer[]=[];
   for(const path of collect(site).sort()) {
     const bytes=regular(join(site,path)), f=record(path,bytes);
@@ -46,16 +51,27 @@ export function packSite(site:string, out:string, provenance:Provenance) {
   }
   const tar=Buffer.concat([...chunks,Buffer.alloc(1024)]);
   writeFileSync(join(out,'hosting.tar'),tar,{flag:'wx'});
-  writeFileSync(join(out,'candidate.json'),JSON.stringify({version:1,...provenance,files,archive:record('hosting.tar',tar)},null,2)+'\n',{flag:'wx'});
+  const archive=record('hosting.tar',tar);
+  let selections: Entry | undefined;
+  if (selected) {
+    const bytes=Buffer.from(JSON.stringify({version:1,site:selected.site,archiveSha256:archive.sha256,choices:validateChoices(selected.choices)},null,2)+'\n');
+    selections=record('selections.json',bytes);
+    writeFileSync(join(out,selections.path),bytes,{flag:'wx',mode:0o600});
+  }
+  writeFileSync(join(out,'candidate.json'),JSON.stringify({version:selected?2:1,...provenance,files,archive,selections},null,2)+'\n',{flag:'wx'});
 }
 const digest=(s:unknown)=>typeof s==='string' && /^[a-f0-9]{64}$/.test(s);
 export function verifyCandidate(out:string) {
-  check(lstatSync(out).isDirectory() && readdirSync(out).sort().join('\n')==='candidate.json\nhosting.tar','Unexpected candidate directory contents');
-  const m=JSON.parse(regular(join(out,'candidate.json')).toString());
-  check(m.version===1 && /^[a-f0-9]{40}([a-f0-9]{24})?$/.test(m.commit) && safe(m.input?.path) && digest(m.input.sha256) && Number.isSafeInteger(m.input.size) && m.input.size>=0,'Invalid source provenance');
+  check(lstatSync(out).isDirectory(),'Expected candidate directory');
+  const names=readdirSync(out).sort().join('\n');
+  check(['candidate.json\nhosting.tar','candidate.json\nhosting.tar\nselections.json'].includes(names),'Unexpected candidate directory contents');
+  const m=parseObject(regular(join(out,'candidate.json')));
+  check((m.version===1 && !m.selections && !names.endsWith('selections.json')) || (m.version===2 && names.endsWith('selections.json')), 'Invalid candidate version or missing selections');
+  check(/^[a-f0-9]{40}([a-f0-9]{24})?$/.test(m.commit) && safe(m.input?.path) && digest(m.input.sha256) && Number.isSafeInteger(m.input.size) && m.input.size>=0,'Invalid source provenance');
   check(typeof m.tools?.bun==='string' && m.tools.bun && typeof m.tools.git==='string' && m.tools.git && ['HEAD','working-tree'].includes(m.tools.packager?.source) && digest(m.tools.packager.sha256),'Invalid tool provenance');
   const tar=regular(join(out,'hosting.tar'));
   check(m.archive?.path==='hosting.tar' && m.archive.size===tar.length && m.archive.sha256===sha(tar),'Archive digest or size mismatch');
+  if (m.version===2) selectionList(out,m);
   check(Array.isArray(m.files) && m.files[0]?.path==='firebase.json' && m.files.length>=2,'Missing hosting files');
   const paths=new Set<string>(), dirs=new Set<string>(); let offset=0, last='';
   for(const f of m.files) {
@@ -70,7 +86,48 @@ export function verifyCandidate(out:string) {
   check(tar.subarray(offset).equals(Buffer.alloc(1024)), 'Unexpected tar trailer'); return m;
 }
 
-export function buildCandidate(input:string, target:string) {
+const siteId=(id:unknown)=>typeof id==='string' && /^[a-z0-9][a-z0-9-]{0,62}$/.test(id) && safe(id);
+const sameKeys=(o:object, keys:string[])=>Object.keys(o).sort().join('\n')===keys.sort().join('\n');
+function selectionList(dir:string,m:Record<string,any>) {
+  const bytes=regular(join(dir,'selections.json'));
+  check(m.selections?.path==='selections.json' && m.selections.sha256===sha(bytes) && m.selections.size===bytes.length,'Selection digest or size mismatch');
+  const list=parseObject(bytes);
+  check(sameKeys(list,['version','site','archiveSha256','choices']) && list.version===1 && siteId(list.site) && list.archiveSha256===m.archive.sha256,'Invalid selection binding');
+  return {site:list.site,choices:validateChoices(list.choices)};
+}
+
+type Activation = {site:string;stateRoot:string;active?:string;previous?:string;first?:boolean};
+function within(root:string,path:string) {
+  const rel=relative(root,path); return !isAbsolute(rel) && rel!=='..' && !rel.startsWith('..'+sep);
+}
+function activeHistory(options:Activation,root:string,out:string) {
+  const {site,stateRoot,first,active,previous}=options;
+  check(siteId(site) && isAbsolute(stateRoot) && lstatSync(stateRoot).isDirectory(),'Expected site ID and absolute existing trusted publisher directory');
+  const trusted=realpathSync(stateRoot);
+  const repo=realpathSync(root), destination=join(realpathSync(dirname(out)),basename(out));
+  check(!within(repo,trusted) && !within(trusted,repo) && !within(trusted,destination),'Separate publisher state from repository and candidate output');
+  const pointer=join(trusted,`${site}.activation.json`);
+  const read=()=>lstatSync(pointer,{throwIfNoEntry:false}) ? regular(pointer) : undefined;
+  const observed=read();
+  const recheck=()=>{
+    const current=read();
+    check(observed ? current && observed.equals(current) : current===undefined,'Activation changed during candidate build');
+  };
+  if (first) {
+    check(!active && !previous && observed===undefined,'First build requires no active record');
+    return {choices:{} as Choices,recheck};
+  }
+  check(active && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(active) && previous && observed,'Missing current release, previous candidate or activation record');
+  const p=parseObject(observed);
+  check(sameKeys(p,['version','site','release','archiveSha256','selectionsSha256']) && p.version===1 && p.site===site && p.release===active && digest(p.archiveSha256) && digest(p.selectionsSha256),'Invalid activation record or unexpected site/release');
+  const m=verifyCandidate(previous);
+  check(m.version===2 && m.archive.sha256===p.archiveSha256 && m.selections.sha256===p.selectionsSha256,'Activated digests do not match previous candidate');
+  const list=selectionList(previous,m); // Rehash the exact bytes whose choices enter generation.
+  check(list.site===site,'Previous candidate belongs to a different site');
+  return {choices:list.choices,recheck};
+}
+
+export function buildCandidate(input:string, target:string, options?:Activation) {
   check(safe(input),'Manifest must be a repository-relative path'); const out=resolve(target);
   const absent=()=>check(!lstatSync(out,{throwIfNoEntry:false}),'Output must be a new directory'); absent();
   const git=(...args:string[])=>execFileSync('git',args,{maxBuffer:128*1024*1024});
@@ -87,19 +144,33 @@ export function buildCandidate(input:string, target:string) {
       const dst=join(source,path); mkdirSync(dirname(dst),{recursive:true}); writeFileSync(dst,b,{flag:'wx'});
     }
     const manifest=blobs.get(input); check(manifest,'Manifest not tracked in HEAD');
-    const self=regular(import.meta.path), same=blobs.get('scripts/candidate.ts')?.equals(self);
+    const self=regular(import.meta.path);
+    const same=blobs.get('scripts/candidate.ts')?.equals(self) && blobs.get('scripts/platform-state.ts')?.equals(regular(join(import.meta.dir,'platform-state.ts')));
     const site=join(source,'.generated');
-    execFileSync(process.execPath,['run','scripts/firebase-hosting.ts',input,site],{cwd:source,stdio:'inherit'});
+    const parsed=JSON.parse(manifest.toString());
+    const platform=parsed?.version===2 && Array.isArray(parsed.projects) && parsed.projects.some((p:any)=>Array.isArray(p?.sources) && p.sources.some((s:any)=>s?.type==='modrinth' || s?.type==='curseforge'));
+    check(platform===!!options,platform?'Platform manifest requires explicit activation context':'Activation context requires a platform manifest');
+    const history=options && activeHistory(options,root,out);
+    const io=history && join(source,'.platform-io');
+    if (io && history) {mkdirSync(io,{mode:0o700});writeFileSync(join(io,'history.json'),JSON.stringify(history.choices),{flag:'wx',mode:0o600});}
+    execFileSync(process.execPath,['run','scripts/firebase-hosting.ts',input,site],{cwd:source,stdio:'inherit',env:childEnvironment(io)});
+    const selected=io && options ? {site:options.site,choices:validateChoices(parseObject(regular(join(io,'choices.json'))))} : undefined;
     const stage=mkdtempSync(join(dirname(out),'.hub-candidate-'));
     try {
-      packSite(site,stage,{commit,tools:{bun:Bun.version,git:git('--version').toString().trim(),packager:{source:same?'HEAD':'working-tree',sha256:sha(self)}},input:record(input,manifest)});
-      const m=verifyCandidate(stage); absent(); renameSync(stage,out); return m;
+      packSite(site,stage,{commit,tools:{bun:Bun.version,git:git('--version').toString().trim(),packager:{source:same?'HEAD':'working-tree',sha256:sha(self)}},input:record(input,manifest)},selected);
+      const m=verifyCandidate(stage); history?.recheck(); absent(); renameSync(stage,out); return m;
     } finally {rmSync(stage,{recursive:true,force:true});}
   } finally {rmSync(source,{recursive:true,force:true});}
 }
 if(import.meta.main) {
   const [first,second,...extra]=Bun.argv.slice(2);
-  check(first && second && !extra.length,'Usage: bun run scripts/candidate.ts MANIFEST NEW_DIRECTORY | verify DIRECTORY');
-  const m=first==='verify'?verifyCandidate(second):buildCandidate(first,second);
+  const usage='Usage: bun run scripts/candidate.ts MANIFEST NEW_DIRECTORY [--site SITE --state-root ABS_DIR (--first | --active RELEASE --previous CANDIDATE_DIR)] | verify DIRECTORY';
+  check(first && second && (first!=='verify' || !extra.length),usage);
+  let options:Activation|undefined;
+  if (extra.length) {
+    check(extra[0]==='--site' && extra[2]==='--state-root' && ((extra.length===5 && extra[4]==='--first') || (extra.length===8 && extra[4]==='--active' && extra[6]==='--previous')),usage);
+    options={site:extra[1],stateRoot:extra[3],first:extra[4]==='--first',active:extra[5],previous:extra[7]};
+  }
+  const m=first==='verify'?verifyCandidate(second):buildCandidate(first,second,options);
   console.log(`${m.archive.sha256}  hosting.tar (${m.files.length} files; commit ${m.commit}; packager ${m.tools.packager.source})`);
 }

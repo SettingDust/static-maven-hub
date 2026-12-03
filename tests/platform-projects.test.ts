@@ -1,0 +1,135 @@
+import {expect,test} from 'bun:test';
+import {existsSync,mkdirSync,mkdtempSync,readFileSync,rmSync,writeFileSync} from 'node:fs';
+import {createHash} from 'node:crypto';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {generateHosting} from '../scripts/firebase-hosting';
+import {packSite,verifyCandidate} from '../scripts/candidate';
+import {thinPom} from '../scripts/platform-projects';
+import {authorFixture,first,metadataPath} from './fixtures/static-author';
+
+const author='https://author.example/repo/',mr={type:'modrinth',projectId:'Demo'},maven={type:'maven',root:author};
+const api='https://api.modrinth.com/v2/',cdn='https://cdn.modrinth.com/data/Demo/versions/',suffix='-debug-Symbols.jar';
+const digest=(bytes:Buffer,alg='sha256')=>createHash(alg).update(bytes).digest('hex');
+function setup(dir:string){
+  const a=authorFixture(),hits:string[]=[],names=['r1'];
+  const origin=(id:string,file:string)=>cdn+id+'/'+file;
+  const mainName='demo-1.0.jar',extraName='demo-1.0'+suffix;
+  const make=(id:string,version='1.0')=>({id,project_id:'Demo',version_number:version,loaders:['unrelated'],files:[
+    {filename:mainName,primary:true,url:origin(id,mainName),hashes:{sha1:digest(a.main,'sha1')},size:a.main.length},
+    {filename:extraName,primary:false,url:origin(id,extraName),hashes:{sha1:digest(a.variant,'sha1')},size:a.variant.length}
+  ]});
+  const releases=new Map([['r1',make('r1')]]),special=new Map<string,()=>Response>();
+  const send=(async(url:string,init:RequestInit)=>{
+    hits.push((init.method??'GET')+' '+url);expect(init.redirect).toBe('manual');expect(init.credentials).toBe('omit');
+    if(special.has(url))return special.get(url)!();
+    if(url.startsWith(author))return a.reply(url.slice(author.length),init.method??'GET');
+    if(url===api+'project/Demo')return Response.json({id:'Demo',versions:names,title:'<Demo & Co>',description:'simple & clear'});
+    if(url.startsWith(api+'versions?'))return Response.json(names.map(n=>releases.get(n)));
+    if(url.startsWith(cdn)){
+      expect(new Headers(init.headers).has('x-api-key')).toBe(false);
+      if(url.endsWith('/'+extraName))return new Response(a.variant);
+      if(url.endsWith('/'+mainName))return new Response(a.main);
+    }
+    throw Error('Unexpected network request: '+url);
+  }) as typeof fetch;
+  async function build(name:string,sources:unknown[]=[mr],previous:Record<string,string>={},blockSave=false){
+    const ctx=join(dir,'io-'+name),out=join(dir,name),manifest=join(dir,'projects.json');mkdirSync(ctx);
+    writeFileSync(manifest,JSON.stringify({version:2,projects:[{coordinate:'org.example:demo',sources}]}));
+    writeFileSync(join(ctx,'history.json'),JSON.stringify(previous));if(blockSave)writeFileSync(join(ctx,'choices.json'),'old');
+    const restore=process.env.HUB_PLATFORM_IO;process.env.HUB_PLATFORM_IO=ctx;
+    try{await generateHosting(manifest,out,send);}finally{if(restore===undefined)delete process.env.HUB_PLATFORM_IO;else process.env.HUB_PLATFORM_IO=restore;}
+    const routes=(JSON.parse(readFileSync(join(out,'firebase.json'),'utf8')).hosting.redirects as {destination:string}[]).map(r=>r.destination);
+    return {out,routes,choices:JSON.parse(readFileSync(join(ctx,'choices.json'),'utf8')),bytes:(p:string)=>readFileSync(join(out,'public/maven',p)),has:(p:string)=>existsSync(join(out,'public/maven',p))};
+  }
+  return {a,hits,make,releases,special,names,build,main:origin('r1',mainName),extra:origin('r1',extraName),dir};
+}
+async function fixture(run:(ctx:ReturnType<typeof setup>)=>Promise<void>){
+  const dir=mkdtempSync(join(tmpdir(),'hub-platform-build-'));try{await run(setup(dir));}finally{rmSync(dir,{recursive:true,force:true});}
+}
+
+test('platform build publishes a thin XML POM; attachment and checksums ignore loader tags',()=>fixture(async({build,a,main,extra,releases})=>{
+  const firstBuild=await build('first');expect(firstBuild.routes.sort()).toEqual([main,extra].sort());
+  const browse='public/browse/g-'+Buffer.from('org.example').toString('hex')+'/a-'+Buffer.from('demo').toString('hex')+'/v-'+Buffer.from('1.0').toString('hex')+'/index.html';
+  const page=readFileSync(join(firstBuild.out,browse),'utf8');
+  for(const path of [first+'.jar',first+'.pom',first+suffix]){
+    expect(page).toContain(`href="/maven/${path}"`);
+    for(const alg of ['sha1','sha256'])expect(page).toContain('<code>'+firstBuild.bytes(path+'.'+alg).toString().trim()+'</code>');
+  }
+  expect(page).not.toContain('cdn.modrinth.com');
+  expect(firstBuild.has(first+'.module')).toBe(false);expect(firstBuild.has(first+'.jar')).toBe(false);
+  expect(firstBuild.bytes(first+'.pom').toString()).toContain('<name>&lt;Demo &amp; Co&gt;</name>');
+  expect(firstBuild.bytes(first+'.pom').toString()).toContain('<description>simple &amp; clear</description>');
+  expect(firstBuild.bytes(first+suffix+'.sha256').toString().trim()).toBe(digest(a.variant));
+  expect(firstBuild.bytes(first+'.pom.sha1').toString().trim()).toBe(digest(firstBuild.bytes(first+'.pom'),'sha1'));
+  delete (releases.get('r1') as any).loaders;const again=await build('again');expect(again.routes.sort()).toEqual(firstBuild.routes);
+  expect(again.choices).toEqual(firstBuild.choices);expect(again.bytes(first+suffix+'.sha256')).toEqual(firstBuild.bytes(first+suffix+'.sha256'));
+}));
+test('mixed build probes unindexed author paths, restores late attachment and never generates an author POM',()=>fixture(async({build,a,main,extra,hits,dir})=>{
+  a.files.delete(metadataPath);a.files.delete(first+'.pom');const mixed=await build('mixed',[maven,mr]);
+  expect(mixed.routes).toContain(author+first+'.jar');expect(mixed.routes).not.toContain(main);expect(mixed.routes).toContain(extra);
+  expect(mixed.has(first+'.pom')).toBe(false);expect(mixed.bytes(first+'.module')).toEqual(a.files.get(first+'.module')!);
+  const path=first+suffix;expect(a.hits).toContain('HEAD '+path);a.files.set(path,a.main);
+  const start=hits.length,restored=await build('restored',[mr,maven],mixed.choices);
+  expect(restored.routes).toContain(author+path);expect(restored.choices[path]).toBe(JSON.stringify(['maven']));
+  expect(hits.slice(start)).not.toContain('GET '+extra);expect(restored.bytes(path+'.sha256').toString().trim()).toBe(digest(a.main));
+  a.failures.set(path,429);await expect(build('unknown',[maven,mr],mixed.choices)).rejects.toThrow();expect(existsSync(join(dir,'unknown'))).toBe(false);
+}));
+test('reactivated attachment names require fresh author evidence even after platform withdrawal',()=>fixture(async({a,build,extra,releases,hits,dir})=>{
+  const path=first+suffix,sources=[maven,mr];const fromPlatform=await build('from-platform',sources);
+  releases.get('r1')!.files.pop();const checkpoint=hits.length;
+  const gone=await build('both-absent',sources,fromPlatform.choices);
+  expect(gone.has(path+'.sha256')).toBe(false);expect(gone.choices[path]).toBeUndefined();
+  expect(hits.slice(checkpoint)).toContain('HEAD '+author+path);expect(hits.slice(checkpoint)).not.toContain('GET '+extra);
+  a.files.set(path,a.main);const restored=await build('restored',sources,fromPlatform.choices);
+  expect(restored.routes).toContain(author+path);expect(restored.routes).not.toContain(extra);
+  expect(restored.bytes(path+'.sha256').toString().trim()).toBe(digest(a.main));
+  expect(restored.bytes(path+'.sha256')).not.toEqual(fromPlatform.bytes(path+'.sha256'));
+  const again=await build('after-activation',sources,restored.choices);expect(again.routes).toContain(author+path);
+  a.failures.set(path,503);await expect(build('unknown',sources,restored.choices)).rejects.toThrow('503');expect(existsSync(join(dir,'unknown'))).toBe(false);
+}));
+test('same-version ties do not depend on digest or order, and do not suppress a unique attachment',()=>fixture(async({build,names,make,releases,main,extra})=>{
+  const active=await build('active');const duplicate=make('r2');duplicate.files.pop();releases.set('r2',duplicate);names.unshift('r2');
+  const tied=await build('tied');expect(tied.routes).toEqual([extra]);expect(tied.has(first+'.pom')).toBe(false);
+  expect((await build('historical',[mr],active.choices)).routes.sort()).toEqual([extra,main].sort());
+  names.splice(names.indexOf('r1'),1);const changed=await build('changed',[mr],active.choices);
+  expect(changed.routes).toEqual([duplicate.files[0].url]);expect(changed.has(first+suffix+'.sha1')).toBe(false);
+}));
+test('applicable module facts are checked on platform fallback, never unselected byte claims',()=>fixture(async({a,build,releases,dir})=>{
+  const release=releases.get('r1')!;release.files[0].hashes.sha1='0'.repeat(40);
+  release.files[1].filename='demo-1.0-runtime.jar';a.files.delete(first+'-runtime.jar');
+  const valid=await build('valid',[mr,maven]);expect(valid.routes).toContain(release.files[1].url);
+  const module=JSON.parse(a.files.get(first+'.module')!.toString());module.variants[0].files[0].sha256='0'.repeat(64);a.files.set(first+'.module',Buffer.from(JSON.stringify(module)));
+  await expect(build('bad',[mr,maven])).rejects.toThrow('Gradle sha256 mismatch');expect(existsSync(join(dir,'bad'))).toBe(false);
+}));
+test('bad size, declared digest, redirected body and selection-save failure leave no release',()=>fixture(async({build,special,main,releases,hits,dir})=>{
+  const f=releases.get('r1')!.files[0],size=f.size;
+  f.size++;await expect(build('bad-size')).rejects.toThrow('size mismatch');f.size=size;
+  const sha=f.hashes.sha1;f.hashes.sha1='0'.repeat(40);await expect(build('bad-hash')).rejects.toThrow('sha1 mismatch');f.hashes.sha1=sha;
+  special.set(main,()=>Response.redirect('https://forbidden.example/x.jar'));await expect(build('bad-url')).rejects.toThrow();special.clear();
+  expect(hits.some(x=>x.includes('forbidden.example'))).toBe(false);await expect(build('bad-save',[mr],{},true)).rejects.toThrow();
+  for(const name of ['bad-size','bad-hash','bad-url','bad-save'])expect(existsSync(join(dir,name))).toBe(false);
+}));
+test('skip unsafe platform versions, reject case-folded output collisions',()=>fixture(async({build,make,releases,names,dir})=>{
+  for(const [id,v] of [['r2','../out'],['r3','CON']]){releases.set(id,make(id,v));names.push(id);}
+  const valid=await build('safe');expect(valid.bytes(metadataPath).toString()).not.toMatch(/CON|\.\.\/out/);expect(valid.routes).toHaveLength(2);
+  for(const [id,v] of [['r4','v2'],['r5','V2']]){releases.set(id,make(id,v));names.push(id);}
+  await expect(build('case')).rejects.toThrow('Conflicting Maven directory');expect(existsSync(join(dir,'case'))).toBe(false);
+}));
+test('a valid release can be packed alongside a platform version too long for ustar',()=>fixture(async({build,make,releases,names,dir})=>{
+  const long='long'+('x'.repeat(150));releases.set('rLong',make('rLong',long));names.push('rLong');
+  const warnings:string[]=[],save=console.warn;let site:Awaited<ReturnType<typeof build>>;
+  try{console.warn=(s:string)=>{warnings.push(s);};site=await build('site');}finally{console.warn=save;}
+  expect(warnings.some(s=>s.includes('archive') && s.includes('rLong'))).toBe(true);
+  const out=join(dir,'candidate');mkdirSync(out);packSite(site.out,out,{commit:'1'.repeat(40),tools:{bun:Bun.version,git:'test',packager:{source:'working-tree',sha256:'a'.repeat(64)}},input:{path:'projects.json',size:2,sha256:'b'.repeat(64)}});
+  verifyCandidate(out);const entries=await new Bun.Archive(readFileSync(join(out,'hosting.tar'))).files();
+  expect([...entries.keys()].some(p=>p.includes(long))).toBe(false);
+  expect(await entries.get('public/maven/'+metadataPath)!.text()).toContain('<version>1.0</version>');
+  expect(await entries.get('public/maven/'+first+'.pom')!.text()).toContain('<version>1.0</version>');
+}));
+test('thin metadata omits genuinely absent fields and rejects non-XML text',()=>{
+  const base={version:'1.0',classifier:'',url:'',id:'',hashes:{}};
+  const pom=(meta:object)=>thinPom('org.example','demo','1.0',{...base,...meta}).toString();
+  expect(pom({})).not.toMatch(/<name>|<description>|dependencies|loaders/);expect(pom({name:'Name'})).toContain('<name>Name</name>');
+  expect(pom({name:'Name'})).not.toContain('<description>');expect(()=>pom({description:'invalid\u0001'})).toThrow('Invalid XML');
+});
