@@ -9,12 +9,9 @@ export interface PublishedFile {
 }
 type Release={group:string; artifact:string; version:string; files:PublishedFile[]};
 const esc=(s:string)=>s.replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;').replaceAll("'",'&#39;');
-// A long but legal Maven group can span several repository directories. Split
-// long encodings into disjoint continuation segments below filesystem limits.
-const hex=(s:string)=>Buffer.from(s).toString('hex').match(/.{1,240}/g)!.join('/x-');
-const groupUrl=(g:string)=>`/browse/g-${hex(g)}/`;
-const projectUrl=(g:string,a:string)=>`${groupUrl(g)}a-${hex(a)}/`;
-export const browseVersionUrl=(group:string,artifact:string,version:string)=>`${projectUrl(group,artifact)}v-${hex(version)}/`;
+const groupUrl=(g:string)=>`/browse/${g}/`;
+const projectUrl=(g:string,a:string)=>`${groupUrl(g)}${a}/`;
+export const browseVersionUrl=(group:string,artifact:string,version:string)=>`${projectUrl(group,artifact)}${version}/`;
 const versionUrl=(r:Release)=>browseVersionUrl(r.group,r.artifact,r.version);
 const gav=(r:Release)=>[r.group,r.artifact,r.version].join(':');
 const basename=(f:PublishedFile)=>f.path.split('/').at(-1)!;

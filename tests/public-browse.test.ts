@@ -7,18 +7,17 @@ import {writeBrowse} from '../scripts/public-browse';
 import {authorFixture,first,next,projectManifest} from './fixtures/static-author';
 
 const root='https://author.example/repo/';
-const hex=(s:string)=>Buffer.from(s).toString('hex');
-const route=(g:string,a?:string,v?:string)=>`browse/g-${hex(g)}/`+(a?`a-${hex(a)}/`:'')+(v?`v-${hex(v)}/`:'');
+const route=(g:string,a?:string,v?:string)=>`browse/${g}/`+(a?`${a}/`:'')+(v?`${v}/`:'');
 const html=(pub:string,url='')=>readFileSync(join(pub,url,'index.html'),'utf8');
 const workspace=async(fn:(temp:string)=>Promise<void>)=>{
   const temp=mkdtempSync(join(tmpdir(),'hub-browse-test-'));
   try{await fn(temp);}finally{rmSync(temp,{recursive:true,force:true});}
 };
 
-test('v1 groups exact GAVs, handles reserved-looking names and suppresses main dependencies for attachments',()=>workspace(async temp=>{
+test('v1 groups exact GAVs, preserves coordinate spelling and suppresses main dependencies for attachments',()=>workspace(async temp=>{
   const a=authorFixture(), versions=['2.0','1.0'];
   const paths=[...versions.map(v=>`org/one/demo/${v}/demo-${v}.jar`),'org/two/demo/2.0/demo-2.0.jar',
-    'org/two/index.html/index.html/index.html-index.html-sources.jar','org/two/demo/1.+/demo-1.+.jar'];
+    'org/two/Mod.Name/1.0/Mod.Name-1.0-sources.jar','org/two/demo/1.+/demo-1.+.jar'];
   const files=paths.map(path=>({path,url:root+'origin-private-path.jar'}));
   const manifest=join(temp,'input.json');writeFileSync(manifest,JSON.stringify({version:1,approvedRoots:[root],files}));
   const send=(async(url:string)=>url.endsWith('.jar')?new Response(a.main):new Response(null,{status:410})) as typeof fetch;
@@ -31,10 +30,10 @@ test('v1 groups exact GAVs, handles reserved-looking names and suppresses main d
   const project=html(pub,route('org.one','demo'));
   expect(project).toContain('选定固定版本 1.0');expect(project).toContain('data-repo="false" data-gav="org.one:demo:1.0"');
   expect([...project.matchAll(/<strong class="mono">([^<]+)<\/strong>/g)].map(m=>m[1])).toEqual(['2.0','1.0']);
-  for(const page of [route('org.two','index.html'), route('org.two','index.html','index.html')]){
+  for(const page of [route('org.two','Mod.Name'), route('org.two','Mod.Name','1.0')]){
     const text=html(pub,page);expect(text).toContain('仅附件');expect(text).toContain('data-repo="true" data-gav=""');
   }
-  const version=html(pub,route('org.two','index.html','index.html'));
+  const version=html(pub,route('org.two','Mod.Name','1.0'));
   expect(version).toContain('href="/maven/'+paths[3]+'"');expect(version).not.toContain('origin-private-path');
   expect(html(pub,route('org.two','demo','1.+'))).toContain('非固定依赖表达式');
   expect(existsSync(join(pub,'maven/org/one/demo/maven-metadata.xml'))).toBe(false);

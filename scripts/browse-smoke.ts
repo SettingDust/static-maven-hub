@@ -21,10 +21,10 @@ a.files.set(otherPom,Buffer.from(a.files.get(first+'.pom')!.toString().replaceAl
 a.files.set(other+'1.0/demo-1.0.jar',a.main);
 const origin=Bun.serve({hostname:'127.0.0.1',port:0,tls:{key:Bun.file(key),cert:Bun.file(cert)},fetch(r){const path=new URL(r.url).pathname;assert.ok(path.startsWith('/approved/'));assert.ok(!r.headers.has('authorization'));return a.reply(path.slice('/approved/'.length),r.method);}});
 const root=new URL('/approved/',origin.url).href, manifest=projectManifest(root);manifest.projects.push({coordinate:'org.other:demo',sources:[{type:'maven',root}]});
-const special='org/special/index.html/index.html/index.html-index.html-sources.jar';
+const special='org/special/Mod.Name/1.0/Mod.Name-1.0-sources.jar';
 const mapped={version:1,approvedRoots:[root],files:[{path:special,url:root+first+'-sources.jar'},{path:next+'.jar',url:root+next+'.jar'}]};
-const file=join(tmp,'manifest.json'),site='http://127.0.0.1:5000',h=(s:string)=>Buffer.from(s).toString('hex');
-const project=`/browse/g-${h('org.example')}/a-${h('demo')}/`,link=(v:string)=>`${project}v-${h(v)}/`;
+const file=join(tmp,'manifest.json'),site='http://127.0.0.1:5000';
+const project='/browse/org.example/demo/',link=(v:string)=>`${project}${v}/`;
 async function build(label:string,m:unknown,ok=true){writeFileSync(file,JSON.stringify(m));const dest=join(tmp,label);await run([process.execPath,'run',join(import.meta.dir,'firebase-hosting.ts'),file,dest],{...process.env,NODE_EXTRA_CA_CERTS:cert},ok);assert.equal(existsSync(dest),ok);return dest;}
 const browser=async(mode:string)=>run(['node',join(import.meta.dir,'browse-browser.mjs'),evidence,mode]);
 const switches:{method:string,path:string,status:number,location:string|null}[]=[];

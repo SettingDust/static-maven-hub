@@ -6,7 +6,7 @@ import {writeFileSync} from 'node:fs';
 import {pathToFileURL} from 'node:url';
 const require=createRequire(import.meta.url), {chromium}=require(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const [evidence,mode]=process.argv.slice(2), site='http://127.0.0.1:5000';
-const hx=s=>Buffer.from(s).toString('hex'), group=`/browse/g-${hx('org.example')}/`, project=`${group}a-${hx('demo')}/`, version=v=>project+`v-${hx(v)}/`;
+const group='/browse/org.example/', project=`${group}demo/`, version=v=>`${project}${v}/`;
 const browser=await chromium.launch({executablePath:process.env.BROWSER_BIN||undefined});
 const ctx=await browser.newContext({viewport:{width:1280,height:800},ignoreHTTPSErrors:true});
 await ctx.grantPermissions(['clipboard-read','clipboard-write'],{origin:site});
@@ -26,10 +26,10 @@ async function paste(button,status,source){
 async function shot(name){assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),name+' overflow');await page.screenshot({path:join(evidence,name+'.png')});}
 async function check(){
   if(mode==='attachment'){
-    const path=`/browse/g-${hx('org.special')}/a-${hx('index.html')}/v-${hx('index.html')}/`;
+    const path='/browse/org.special/Mod.Name/1.0/';
     await goto(path);assert.equal((await page.reload()).status(),200);assert.match(await text('aside'),/仅附件/);
     for(const lang of ['g','m']){await page.locator('#'+lang).click();assert.doesNotMatch(await text('#code'),/implementation|<dependency>/);assert.match(await text('#code'),/\/maven\//);}
-    assert.equal(await page.locator('.file a').getAttribute('href'),'/maven/org/special/index.html/index.html/index.html-index.html-sources.jar');return;
+    assert.equal(await page.locator('.file a').getAttribute('href'),'/maven/org/special/Mod.Name/1.0/Mod.Name-1.0-sources.jar');return;
   }
   await goto('/');assert.equal(await visible(),3);await shot('desktop-index');
   for(const [q,n] of [['org.example:demo:2.0',1],['demo',3],['<img src=x onerror=alert(1)>',0],['',3]]){await page.locator('#q').fill(q);assert.equal(await visible(),n);assert.equal(await page.locator('#empty').isVisible(),!n);}

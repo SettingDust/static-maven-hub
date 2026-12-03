@@ -4,7 +4,7 @@
 
 ## 入口与边界
 
-为匿名使用者在同一 Hosting 发布包新增站点首页 `/` 和 group、artifact、固定版本深链接。实际生成 `/browse/g-<编码>/a-<编码>/v-<编码>/` 各级目录索引；各段对原始 UTF-8 标识用可逆、保留大小写区别的无碰撞编码（例如小写十六进制），不与 index.html 等静态文件争名。首页直接搜索，不靠全站 rewrite；刷新、粘贴深链接、后退均可用，未知路径仍为 HTTP 404。新增 HTML 是为了让人发现文件；原有 `/maven/` 路径不编码、不换成页面。
+浏览目录使用 `/browse/<groupId>/<artifactId>/<version>/`。组名保留点号，构件名和版本保留大小写，不为同名冲突增加编码或前缀。首页可搜索，深链接可直接打开和刷新，未知路径仍为 HTTP 404。Maven 和 Gradle 使用的 `/maven/` 下载路径不变。
 
 已确认的[可点击目录](design/index.html)、[项目](design/project.html)、[版本](design/version.html)与同目录样式、脚本是视觉基线，不是发布数据。以后此类设计稿一并存入对应计划包。保留[仓库规格](../../specs/maven-repository.md)与[总体计划](../implementation.md)的既有边界：此次仅单作者静态发布，不引入管理入口、动态查询、多个来源或后台任务。
 

@@ -50,7 +50,7 @@ async function fixture(run:(ctx:ReturnType<typeof setup>)=>Promise<void>){
 
 test('platform build publishes a thin XML POM; attachment and checksums ignore loader tags',()=>fixture(async({build,a,main,extra,releases})=>{
   const firstBuild=await build('first');expect(firstBuild.routes.sort()).toEqual([main,extra].sort());
-  const browse='public/browse/g-'+Buffer.from('org.example').toString('hex')+'/a-'+Buffer.from('demo').toString('hex')+'/v-'+Buffer.from('1.0').toString('hex')+'/index.html';
+  const browse='public/browse/org.example/demo/1.0/index.html';
   const page=readFileSync(join(firstBuild.out,browse),'utf8');
   for(const path of [first+'.jar',first+'.pom',first+suffix]){
     expect(page).toContain(`href="/maven/${path}"`);
