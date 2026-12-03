@@ -1,6 +1,6 @@
 # Static Maven Hub
 
-目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。正式 Firebase Hosting 站点已提供作者 Maven 与 Modrinth 混合来源；本地 Bun + SQLite 入口独立运行。`main` 上的登记改动可按[自动发布说明](docs/plans/manifest-live.md)接入 CI 和可信发布端；未完成配置时不会自动切换正式站。
+目标是用一个只读 Maven 入口聚合作者 Maven、Modrinth 和 CurseForge。正式 Firebase Hosting 站点已提供作者 Maven 与 Modrinth 混合来源；本地 Bun + SQLite 入口独立运行。`main` 上影响站点的普通推送（登记、生成脚本等）按[自动发布说明](docs/plans/manifest-live.md)进入 CI，不要求分支保护；可信发布端未配置或构建失败时不会切换正式站。
 
 目标用法是只登记**项目坐标和来源**。例如，Preloading Tricks 保留作者 Maven 坐标，同时关联作者仓库与 Modrinth 项目。生成时，各来源适配器发现版本与文件，按同一原始版本逐文件选源，生成可发布的元数据和跳转表。作者已有的文件优先，查询失败不当作缺失。维护者不必填写版本、附件类型或文件 URL。
 

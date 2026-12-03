@@ -95,20 +95,32 @@ try { RecordRelease $pending $live } catch { if (!(Test-Path $journal) -or (Read
 $receipt=$realReceipt; RecordRelease (ReadJson $journal) $live
 $active=ReadJson $activation
 Require ($active.site -ceq $site -and $active.release -ceq 'R2' -and $active.archiveSha256 -ceq (HashFile $tar) -and $active.selectionsSha256 -ceq (HashFile (Join-Path $dir selections.json))) 'activation not bound to exact bytes'
-Require (!(Test-Path $journal) -and (ReadJson $receipt).change -ceq $pending.change -and (PriorCandidate $active) -ceq $dir) 'recovery not complete'
+Require (!(Test-Path $journal) -and (ReadJson $receipt).sha -ceq $m.commit -and (PriorCandidate $active) -ceq $dir) 'recovery not complete'
 $active.selectionsSha256='f'*64; Rejects { PriorCandidate $active } '*exact candidate*'
 'passed'
 `, makeCandidate);
   expect(out.split(/\r?\n/).at(-1)).toBe('passed');
 }, 30000);
 
+test('isolated builder receives only explicit system paths and public build arguments', () => {
+  expect(runPS(String.raw`
+$git='C:\tools\git.exe'; $bun='C:\tools\bun.exe'; $buildRoot=$env:TEST_ROOT; $workspace=$env:TEST_ROOT
+$keys='CURSEFORGE_API_KEY','CURSEFORGE_DISTRIBUTION_APPROVED','GOOGLE_APPLICATION_CREDENTIALS','GH_TOKEN','GITHUB_TOKEN','FIREBASE_TOKEN','UNKNOWN_FUTURE_SECRET'
+foreach ($key in $keys) { [Environment]::SetEnvironmentVariable($key, 'fake-private-value') }
+$psi=[Diagnostics.ProcessStartInfo]::new(); SetBuilderEnvironment $psi @{argv=@('run')}
+foreach ($key in $keys) { Require (!$psi.Environment.ContainsKey($key)) 'builder environment leaked a private input' }
+Require ($psi.Environment['GIT_CONFIG_KEY_0'] -ceq 'safe.directory' -and $psi.Environment['HUB_ARGS'] -ceq '{"argv":["run"]}') 'missing builder inputs'
+'passed'
+`)).toBe('passed');
+});
+
 test('real publish tail gates, journals, deploys to fixed live site and confirms independently', () => {
   expect(runPS(String.raw`
-$site='static-maven-hub'; $extract=$env:TEST_ROOT; $id='1'*32; $env:STATIC_MANIFEST_CHANGE='a'*40
+$site='static-maven-hub'; $extract=$env:TEST_ROOT; $id='1'*32; $env:GITHUB_SHA='a'*40
 $journal=Join-Path $extract pending.json; $dir=Join-Path $extract candidate; $m=ReadJson (Join-Path $dir candidate.json)
 $live=@{id='before'}; $firebase='MockFirebase'; $script:events=@(); $script:mode='ok'
 function CheckBilling { $script:events+='billing'; if ($mode -eq 'billing') { throw 'billing blocked' } }
-function AssertCurrentManifest { $script:events+='manifest'; if ($mode -eq 'stale') { throw 'stale' } }
+function AssertCurrentRun { $script:events+='approval'; if ($mode -eq 'stale') { throw 'stale' } }
 function Live { $script:events+='live'; if ($mode -eq 'changed') { return @{id='foreign'} }; $live }
 function MockFirebase {
   $script:events+='deploy'
@@ -134,19 +146,19 @@ foreach ($scenario in 'billing','stale','changed') {
   $script:events=@(); Rejects { & $tail } '*'; Require ('deploy' -notin $events -and !(Test-Path $journal)) 'deployed despite failed preflight'
 }
 $script:mode='ok'; $script:events=@(); Rejects { & $tail } '*unconfirmed*'
-Require (($events -join ',') -ceq 'billing,manifest,live,deploy,live,confirm' -and (Test-Path $journal)) 'wrong mutation order or missing journal'
+Require (($events -join ',') -ceq 'billing,live,approval,deploy,live,confirm' -and (ReadJson $journal).sha -ceq $env:GITHUB_SHA) 'wrong mutation order or missing journal'
 'passed'
 `, makeCandidate)).toBe('passed');
 });
 
-test('manifest freshness needs the authenticated private blob AND the last edit; detects change then revert', () => {
+test('publisher independently requires the exact still-current approved SHA, run and attempt', () => {
   expect(runPS(String.raw`
-$gh='MockGh'; $manifest='mappings/projects.json'; $blob='b'*40; $env:STATIC_MANIFEST_CHANGE='a'*40
-$script:response=$blob; $script:change=$env:STATIC_MANIFEST_CHANGE
-function MockGh { $global:LASTEXITCODE=0; if ($args -contains ('repos/SettingDust/static-maven-hub/contents/'+$manifest+'?ref=main')) { return $response }; if ($args -contains "repos/SettingDust/static-maven-hub/commits?sha=main&path=$manifest&per_page=1") { return $change }; throw 'unexpected API request' }
-AssertCurrentManifest
-$script:change='d'*40; Rejects { AssertCurrentManifest } '*manifest*'
-$script:response='f'*40; Rejects { AssertCurrentManifest } '*blob*'
+$cfg=@{workflowBlob='b'*40}; $env:GITHUB_SHA='a'*40; $env:GITHUB_RUN_ID='42'; $env:GITHUB_RUN_ATTEMPT='1'
+$r=@{head_sha=$env:GITHUB_SHA;id=42;run_attempt=1}
+function ApprovedRun($gh,$git,$mirror,$blob) { Require ($blob -ceq $cfg.workflowBlob) 'missing trusted pin'; $r }
+AssertCurrentRun
+foreach ($key in 'head_sha','id','run_attempt') { $old=$r[$key]; $r[$key]='99'; Rejects { AssertCurrentRun } '*exact workflow run*'; $r[$key]=$old }
+$r=$null; Rejects { AssertCurrentRun } '*exact workflow run*'
 'passed'
 `)).toBe('passed');
 });

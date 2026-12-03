@@ -14,6 +14,7 @@ credentials. Remove inactive candidates and scratch/extract directories offline.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
+. (Join-Path $PSScriptRoot publisher-gate.ps1)
 $site = 'static-maven-hub'
 $manifest = 'mappings/projects.json'
 function Require($ok,[string]$reason) { if (!$ok) { throw $reason } }
@@ -47,12 +48,9 @@ function Verify($dir) {
     finally { Pop-Location }
     ReadJson (Join-Path $dir candidate.json)
 }
-function AssertCurrentManifest {
-    $api='repos/SettingDust/static-maven-hub'
-    $remote=& $gh api --hostname github.com -H 'Cache-Control: no-cache' "$api/contents/${manifest}?ref=main" --jq '.sha'
-    Require ($LASTEXITCODE -eq 0 -and $remote -ceq $blob) 'Cannot confirm main manifest blob with read-only gh identity'
-    $last=& $gh api --hostname github.com -H 'Cache-Control: no-cache' "$api/commits?sha=main&path=$manifest&per_page=1" --jq '.[0].sha'
-    Require ($LASTEXITCODE -eq 0 -and $last -ceq $env:STATIC_MANIFEST_CHANGE) 'Main manifest changed; do not publish stale candidate'
+function AssertCurrentRun {
+    $run = ApprovedRun $gh $git $mirror $cfg.workflowBlob
+    Require ($run -and $run.head_sha -ceq $env:GITHUB_SHA -and [string]$run.id -ceq $env:GITHUB_RUN_ID -and [string]$run.run_attempt -ceq $env:GITHUB_RUN_ATTEMPT) 'Cannot confirm this exact workflow run and current deployable main history'
 }
 function CloudGet($uri) {
     # Standard ADC, including GOOGLE_APPLICATION_CREDENTIALS and WIF. No token in argv/logs.
@@ -89,19 +87,21 @@ function PriorCandidate($pointer) {
     }
     throw 'Restore the exact candidate matching activated archive and selections; never use --first to bypass missing history.'
 }
+function SetBuilderEnvironment($psi, $values) {
+    $psi.Environment.Clear()
+    foreach ($key in 'SystemRoot','windir','ComSpec','PATHEXT','SystemDrive','COMPUTERNAME') { $psi.Environment[$key]=[Environment]::GetEnvironmentVariable($key) }
+    $psi.Environment['PATH']="$(Split-Path $git);$(Split-Path $bun);$env:SystemRoot\System32;$env:SystemRoot"
+    $psi.Environment['TMP']=$buildRoot; $psi.Environment['TEMP']=$buildRoot
+    $psi.Environment['GIT_CONFIG_COUNT']='1'; $psi.Environment['GIT_CONFIG_KEY_0']='safe.directory'; $psi.Environment['GIT_CONFIG_VALUE_0']=$workspace.Replace('\','/')
+    $psi.Environment['HUB_ARGS']=ConvertTo-Json $values -Depth 8 -Compress
+}
 function Builder([string]$script,[hashtable]$values,[string]$destination) {
     # Read-back also runs under the builder identity: no privileged read through a scratch symlink.
     $psi = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
     $psi.UseShellExecute=$false; $psi.WorkingDirectory=$buildRoot
     $parts=$cred.UserName.Split('\'); Require ($parts.Count -eq 2) 'Use MACHINE\builder credential'
     $psi.Domain=$parts[0]; $psi.UserName=$parts[1]; $psi.Password=$cred.Password
-    $psi.Environment.Clear()
-    foreach ($key in 'SystemRoot','windir','ComSpec','PATHEXT','SystemDrive','COMPUTERNAME') { $psi.Environment[$key]=[Environment]::GetEnvironmentVariable($key) }
-    $psi.Environment['PATH']="$(Split-Path $git);$(Split-Path $bun);$env:SystemRoot\System32;$env:SystemRoot"
-    $psi.Environment['TMP']=$buildRoot; $psi.Environment['TEMP']=$buildRoot
-    $psi.Environment['GIT_CONFIG_COUNT']='1'; $psi.Environment['GIT_CONFIG_KEY_0']='safe.directory'; $psi.Environment['GIT_CONFIG_VALUE_0']=$workspace.Replace('\','/')
-    foreach ($key in 'CURSEFORGE_API_KEY','CURSEFORGE_DISTRIBUTION_APPROVED') { if (Test-Path "env:$key") { $psi.Environment[$key]=[Environment]::GetEnvironmentVariable($key) } }
-    $psi.Environment['HUB_ARGS']=ConvertTo-Json $values -Depth 8 -Compress
+    SetBuilderEnvironment $psi $values
     $body='$ErrorActionPreference="Stop"; $a=$env:HUB_ARGS | ConvertFrom-Json -AsHashtable;' + $script
     foreach ($arg in '-NoProfile','-NonInteractive','-EncodedCommand',[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($body))) { $psi.ArgumentList.Add($arg) }
     $psi.RedirectStandardOutput=$true; $psi.RedirectStandardError=$true
@@ -120,14 +120,18 @@ function RecordRelease($pending,$live) {
     Require ($pending.id -cmatch '^[0-9a-f]{32}$' -and $live.type -ceq 'DEPLOY' -and $live.message -ceq $pending.message -and $live.id -cne $pending.before) 'Live release does not confirm pending deployment. Preserve journal; reconcile Hosting release history manually.'
     $dir=Join-Path $candidates $pending.id; $m=Verify $dir
     Require ($pending.message -ceq "hub:$($pending.id):$($m.archive.sha256)" -and $m.selections.sha256 -ceq $pending.selections) 'Pending candidate mismatch'
+    Require (!$pending.Contains('sha') -or $pending.sha -ceq $m.commit) 'Pending SHA mismatch'
     AtomicJson $activation @{version=1;site=$site;release=$live.id;archiveSha256=$m.archive.sha256;selectionsSha256=$m.selections.sha256}
-    AtomicJson $receipt @{change=$pending.change;release=$live.id;archive=$m.archive.sha256}
+    # Legacy pending journals used a manifest-change key. Recover the SHA from
+    # the independently verified candidate, not from that obsolete key.
+    AtomicJson $receipt @{sha=$m.commit;release=$live.id;archive=$m.archive.sha256}
     [IO.File]::Delete($journal)
     Write-Host "Confirmed Hosting release $($live.id); activated archive $($m.archive.sha256)"
 }
 
-Require ($IsWindows -and $env:GITHUB_REPOSITORY -ieq 'SettingDust/static-maven-hub' -and $env:GITHUB_SHA -cmatch '^[0-9a-f]{40}$' -and $env:STATIC_MANIFEST_CHANGE -cmatch '^[0-9a-f]{40}$') 'Expected Windows publisher with approved repository, commit and manifest change'
+Require ($IsWindows -and $env:GITHUB_REPOSITORY -ieq $PublisherRepo -and $env:GITHUB_SHA -cmatch '^[0-9a-f]{40}$') 'Expected Windows publisher with approved repository and commit'
 $workspace=LocalPath $env:GITHUB_WORKSPACE; $root=LocalPath $env:STATIC_PUBLISHER_ROOT
+$mirror=LocalPath $env:STATIC_PUBLISHER_MIRROR
 $state=LocalPath (Join-Path $root state); $candidates=LocalPath (Join-Path $root candidates)
 $cfg=ReadJson (LocalPath (Join-Path $root publisher.json)); $buildRoot=LocalPath $cfg.buildRoot
 $verifier=LocalPath (Join-Path $PSScriptRoot candidate.ts); $null=LocalPath (Join-Path $PSScriptRoot platform-state.ts)
@@ -153,13 +157,13 @@ try {
     Require ($live.id -ceq $active.release) 'Live release differs from activation; reconcile before publishing'
     $previous=PriorCandidate $active
     Require ((GitText @('rev-parse','HEAD')) -ceq $env:GITHUB_SHA -and !(GitText @('status','--porcelain','--untracked-files=all','--ignored'))) 'Checkout is dirty or not the approved SHA'
-    $blob=GitText @('rev-parse',"HEAD:$manifest"); AssertCurrentManifest
+    $blob=GitText @('rev-parse',"HEAD:$manifest"); AssertCurrentRun
     $inputFile=LocalPath (Join-Path $workspace $manifest)
     Require ((GitText @('hash-object','--no-filters','--',$inputFile)) -ceq $blob) 'Checkout manifest bytes differ from Git; use core.autocrlf=false'
     $inputDigest=HashFile $inputFile
     if (Test-Path -LiteralPath $receipt) {
         $done=ReadJson $receipt
-        if ($done.change -ceq $env:STATIC_MANIFEST_CHANGE -and $done.release -ceq $live.id -and $done.archive -ceq $active.archiveSha256) { Write-Host 'Already activated this manifest change'; return }
+        if ($done['sha'] -ceq $env:GITHUB_SHA -and $done.release -ceq $live.id -and $done.archive -ceq $active.archiveSha256) { Write-Host 'Already activated this commit'; return }
     }
     $inputDoc=(GitText @('show',"HEAD:$manifest")) | ConvertFrom-Json -AsHashtable
     $platform=$false
@@ -185,7 +189,7 @@ $argv=$a.argv; & $a.bun @argv; exit $LASTEXITCODE
 '@
     $adc=if ($env:GOOGLE_APPLICATION_CREDENTIALS) { $env:GOOGLE_APPLICATION_CREDENTIALS } else { Join-Path $env:APPDATA 'gcloud/application_default_credentials.json' }
     $denied=@($secret,(LocalPath $adc))
-    Builder $child @{workspace=$workspace;bun=$bun;argv=$argv;denied=$denied;readOnly=@($PSScriptRoot,$root,$workspace,$state,$candidates,$previous)} ''
+    Builder $child @{workspace=$workspace;bun=$bun;argv=$argv;denied=$denied;readOnly=@($PSScriptRoot,$root,$mirror,$workspace,$state,$candidates,$previous)} ''
     # Stage under the candidates ACL but omit unfinished transfers from history.
     $dir=Join-Path $candidates ".incoming-$id"; $null=New-Item -Type Directory -Path $dir
     $files=@('candidate.json','hosting.tar'); if ($platform) { $files+='selections.json' }
@@ -210,9 +214,10 @@ $argv=$a.argv; & $a.bun @argv; exit $LASTEXITCODE
     [System.Formats.Tar.TarFile]::ExtractToDirectory((Join-Path $dir hosting.tar),$extract,$false)
     $config=Join-Path $extract firebase.json; $hosting=ReadJson $config
     Require ($hosting -is [Collections.IDictionary] -and $hosting.hosting -is [Collections.IDictionary] -and $hosting.hosting.public -ceq 'public' -and @($hosting.psbase.Keys | Where-Object { $_ -cnotin 'hosting','emulators' }).Count -eq 0 -and @($hosting.hosting.psbase.Keys | Where-Object { $_ -cnotin 'public','headers','redirects' }).Count -eq 0) 'Unexpected Firebase deploy config or hooks'
-    CheckBilling; AssertCurrentManifest
+    CheckBilling
     Require ((Live).id -ceq $live.id) 'Live changed during build'
-    $pending=@{id=$id;before=$live.id;message="hub:${id}:$($m.archive.sha256)";selections=$m.selections.sha256;change=$env:STATIC_MANIFEST_CHANGE}
+    AssertCurrentRun
+    $pending=@{id=$id;before=$live.id;message="hub:${id}:$($m.archive.sha256)";selections=$m.selections.sha256;sha=$env:GITHUB_SHA}
     AtomicJson $journal $pending
     Push-Location $extract
     try {
