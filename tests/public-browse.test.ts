@@ -30,7 +30,7 @@ test('v1 groups exact GAVs, handles reserved-looking names and suppresses main d
   expect(html(pub,route('org.one'))).not.toContain('org.two');
   const project=html(pub,route('org.one','demo'));
   expect(project).toContain('选定固定版本 1.0');expect(project).toContain('data-repo="false" data-gav="org.one:demo:1.0"');
-  expect(project.indexOf('>1.0</strong>')).toBeLessThan(project.indexOf('>2.0</strong>'));
+  expect([...project.matchAll(/<strong class="mono">([^<]+)<\/strong>/g)].map(m=>m[1])).toEqual(['2.0','1.0']);
   for(const page of [route('org.two','index.html'), route('org.two','index.html','index.html')]){
     const text=html(pub,page);expect(text).toContain('仅附件');expect(text).toContain('data-repo="true" data-gav=""');
   }
@@ -69,6 +69,16 @@ test('published release wins only if present, and long identifiers retain distin
   const pub=join(temp,'public');mkdirSync(pub);writeBrowse(pub,files,indexes);
   expect(html(pub)).toContain(`data-coordinate="${groups[0]}:demo:2"`);
   expect(html(pub)).toContain(`data-coordinate="${groups[1]}:demo"`);
+  const groupLinks=[...html(pub).matchAll(/aria-label="分组：([^"]+)" href="([^"]+)"/g)];
+  expect(groupLinks).toHaveLength(2);
+  for(const [,g,url] of groupLinks){
+    const groupPage=html(pub,url);
+    const groupRows=[...groupPage.matchAll(/data-coordinate="([^"]+)"/g)].map(m=>m[1]);
+    expect(groupRows).toEqual([g===groups[0]?`${g}:demo:2`:`${g}:demo`]);
+    const projectLink=groupPage.match(/aria-label="构件：demo" href="([^"]+)"/)![1];
+    const versions=[...html(pub,projectLink).matchAll(/<strong class="mono">([^<]+)<\/strong>/g)].map(m=>m[1]);
+    expect(versions).toEqual(['10','2','1']);
+  }
   const links=[...html(pub).matchAll(/aria-label="构件：demo" href="([^"]+)"/g)].map(m=>m[1]);
   expect(new Set(links).size).toBe(2);expect(html(pub,links[0])).toContain('索引 release 2');
   expect(html(pub,links.at(-1)!)).toContain('选定固定版本 1');

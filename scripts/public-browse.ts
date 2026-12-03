@@ -60,12 +60,14 @@ function homeRelease(releases:Release[],index?:Buffer){
 function intro(nav:string,title:string,detail:string){
   return `<div class="intro">${nav}<h1>${esc(title)}</h1><p class="mono">${esc(detail)}</p></div>`;
 }
+const versionOrder=new Intl.Collator('en',{numeric:true});
 function project(releases:Release[],index?:Buffer){
   // The only input here is the packer's generated (not upstream) index.
   const named=index?.toString('utf8').match(/<release>([^<]+)<\/release>/)?.[1];
   const selected=releases.find(r=>r.version===named)??releases[0];
   const {group,artifact}=selected;
-  const rows=releases.map(r=>`<a class="release" href="${versionUrl(r)}"><strong class="mono">${esc(r.version)}</strong><small>${r.files.filter(f=>f.path.endsWith('.jar')).length} 个 JAR 文件</small></a>`);
+  const sorted=[...releases].sort((a,b)=>versionOrder.compare(b.version,a.version));
+  const rows=sorted.map(r=>`<a class="release" href="${versionUrl(r)}"><strong class="mono">${esc(r.version)}</strong><small>${r.files.filter(f=>f.path.endsWith('.jar')).length} 个 JAR 文件</small></a>`);
   return crumb(group,artifact)+`<div class="layout"><section aria-label="版本列表">${rows.join('')}</section>${aside('project',selected,selected.version===named)}</div>`;
 }
 function fileRow(f:PublishedFile,i:number){
@@ -95,14 +97,15 @@ export function writeBrowse(pub:string,files:PublishedFile[],indexes?:Map<string
   for(const name of ['browse.css','browse.js'])copyFileSync(join(import.meta.dir,'browse-assets',name),join(assets,name));
   const all:DirectoryEntry[]=[];
   for(const group of [...groups.keys()].sort()){
-    const projects=groups.get(group)!,subset:Release[]=[];
+    const projects=groups.get(group)!,subset:DirectoryEntry[]=[];
     for(const artifact of [...projects.keys()].sort()){
       const versions=projects.get(artifact)!,releases=[...versions.keys()].sort().map(v=>versions.get(v)!);
       const index=indexes?.get(`${group.replaceAll('.','/')}/${artifact}/maven-metadata.xml`);
-      for(const r of releases){page(pub,versionUrl(r),'version',gav(r),version(r));subset.push(r);}
-      all.push(homeRelease(releases,index)??{group,artifact});
+      for(const r of releases)page(pub,versionUrl(r),'version',gav(r),version(r));
+      subset.push(homeRelease(releases,index)??{group,artifact});
       page(pub,projectUrl(group,artifact),'project',artifact,project(releases,index));
     }
+    for(const entry of subset)all.push(entry);
     page(pub,groupUrl(group),'index',group,directory(subset,group));
   }
   page(pub,'/','index','构件目录',directory(all));
