@@ -1,5 +1,5 @@
 import {authorRelease,authorVersions,versionIndex,type Entry,type Helpers} from './author-maven';
-import {platformFiles,type PlatformFile} from './platform-api';
+import {mrProjectRef,platformFiles,type PlatformFile} from './platform-api';
 import {readPlatformHistory} from './platform-state';
 import {canArchivePath} from './candidate';
 import {browseVersionUrl} from './public-browse';
@@ -17,7 +17,7 @@ function registrations(raw:any,h:Helpers){
     let root:string|undefined;const platforms:Platform[]=[],ids=new Set<string>();
     for(const s of p.sources){
       if(keys(s,['type','root']) && s.type==='maven' && !root){root=h.root(s.root);continue;}
-      if(!(keys(s,['type','projectId']) && s.type==='modrinth' && typeof s.projectId==='string' && /^[A-Za-z0-9]{1,64}$/.test(s.projectId)) &&
+      if(!(keys(s,['type','projectId']) && s.type==='modrinth' && mrProjectRef(s.projectId)) &&
          !(keys(s,['type','modId']) && s.type==='curseforge' && Number.isSafeInteger(s.modId) && s.modId>0))throw Error('Invalid or unsupported source registration');
       const key=s.type+':'+(s.projectId??s.modId);if(ids.has(key))throw Error('Duplicate source registration');ids.add(key);platforms.push(s);
     }

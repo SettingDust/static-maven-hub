@@ -50,7 +50,7 @@ content:
                 label: Modrinth
                 fields:
                   - name: projectId
-                    label: Modrinth 项目 ID
+                    label: Modrinth 项目 ID 或 slug
                     type: string
                     required: true
               - name: curseforge

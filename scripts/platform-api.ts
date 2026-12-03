@@ -7,6 +7,7 @@ const mr = 'https://api.modrinth.com/v2/', cf = 'https://api.curseforge.com/v1/'
 const cdns = {modrinth:['cdn.modrinth.com'], curseforge:['edge.forgecdn.net','media.forgecdn.net','mediafilez.forgecdn.net']};
 const positiveId = (n:unknown):n is number => typeof n === 'number' && Number.isSafeInteger(n) && n > 0;
 const mrId = (s:unknown):s is string => typeof s === 'string' && /^[A-Za-z0-9]{1,64}$/.test(s);
+export const mrProjectRef = (s:unknown):s is string => typeof s === 'string' && /^[\w!@$()`.+,"-]{1,64}$/.test(s) && s!=='.' && s!=='..';
 
 function download(type:Source['type'], raw:unknown):string {
   if(typeof raw !== 'string' || !/^https:\/\/[a-z0-9.-]+\/[^?#\\\s\x00-\x1f\x7f]*\.jar$/.test(raw)) throw Error('Unsafe platform download URL');
@@ -68,12 +69,13 @@ function hashes(entries:[string,unknown][]) {
 }
 const jarName = (s:unknown):s is string => typeof s==='string' && s.length>4 && s.endsWith('.jar') && !/[\/\\\x00-\x1f\x7f]/.test(s);
 
-async function modrinth(id:string, send:typeof fetch) {
-  if(!mrId(id)) throw Error('Invalid Modrinth project ID');
-  const project=await json(mr+'project/'+id,send,true);
+async function modrinth(ref:string, send:typeof fetch) {
+  if(!mrProjectRef(ref)) throw Error('Invalid Modrinth project ID or slug');
+  const project=await json(mr+'project/'+encodeURIComponent(ref),send,true);
   if(project===null) return [];
   const ids=project.versions;
-  if(project.id!==id || !Array.isArray(ids) || !ids.every(mrId) || new Set(ids).size!==ids.length) throw Error('Invalid Modrinth project or version inventory');
+  const id=project.id;
+  if(!mrId(id) || (id!==ref && project.slug!==ref) || !Array.isArray(ids) || !ids.every(mrId) || new Set(ids).size!==ids.length) throw Error('Invalid Modrinth project or version inventory');
   const result:PlatformFile[]=[];
   for(let i=0;i<ids.length;i+=50) {
     const batch=ids.slice(i,i+50), missing=new Set(batch);

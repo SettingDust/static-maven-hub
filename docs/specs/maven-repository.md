@@ -28,7 +28,7 @@ sequenceDiagram
 
 - **项目登记只有两项：**项目坐标（`groupId:artifactId`，不含版本）和一个或多个来源。每个来源包含类型及其定位信息，例如作者 Maven 的 HTTPS 仓库根、Modrinth 的 projectId、CurseForge 的 modId。版本、classifier、扩展名、逐文件 URL 和跳转表均不属于项目登记，而是生成时发现或推导的结果。
 - **生成时按来源类型选择适配器。** 作者 Maven 适配器从仓库索引和作者描述发现版本、文件及变体；平台适配器从对应项目的发行记录和文件列表提取有依据的事实，不要求平台提供 Maven 索引。生成器按下文逐文件选源、许可和校验规则合并结果：保留合格的作者原始描述，仅在规范允许时生成薄 POM；不得推测依赖或虚构 Gradle 变体。逐文件发布清单是输出。Firebase 下载请求只读取已发布的描述或跳转规则，不再运行适配器。
-- **来源与版本标识：**作者 Maven 使用批准的 HTTPS 仓库根地址，保留原 GA。Modrinth（MR）固定 projectId，使用原始 version ID 或 `version_number`。CurseForge（CF）固定 modId，使用原始 file ID 或精确 `displayName`，也可显式选择完整 `fileName`。不去掉 `v`，不改大小写，不拿游戏版本代替模组发行版本。
+- **来源与版本标识：**作者 Maven 使用批准的 HTTPS 仓库根地址，保留原 GA。Modrinth（MR）的 `projectId` 可填写稳定项目 ID 或当前 slug；生成时按 API 返回的稳定项目 ID 核对版本归属并记录文件身份。登记 slug 的项目改名后需更新登记；使用原始 version ID 或 `version_number`。CurseForge（CF）固定 modId，使用原始 file ID 或精确 `displayName`，也可显式选择完整 `fileName`。不去掉 `v`，不改大小写，不拿游戏版本代替模组发行版本。
 - **权限：**管理配置、手动刷新和状态查询使用同一个 Bearer 令牌；凭据无效则拒绝，有 Origin 时必须同源。只联系批准的目标，每次重定向都重新检查，不向其他主机转发凭据。许可不明确时，不保存或公开受限数据。
 
 ## 客户端可以请求什么

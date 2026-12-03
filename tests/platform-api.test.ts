@@ -109,6 +109,17 @@ test('CurseForge never guesses unread or inconsistent pages, nor follows redirec
   await expect(platformFiles(cf,api.send)).rejects.toThrow(/429; Retry-After: 120 seconds/);expect(api.hits).toHaveLength(3);
 }));
 
+test('Modrinth slug and ID resolve to the same file identities',async()=>{
+  const lookup=(ref:string,slug:string,owner=mr.projectId)=>platformFiles({...mr,projectId:ref},transport(u=>{
+    if(u.pathname==='/v2/project/'+ref)return Response.json({id:mr.projectId,slug,versions:['v1']});
+    expect(u.pathname).toBe('/v2/versions');return Response.json([{...release('v1'),project_id:owner}]);
+  }).send);
+  const slug='preloading-tricks';
+  expect(await lookup(slug,slug)).toEqual(await lookup(mr.projectId,slug));
+  await expect(lookup(slug,'different')).rejects.toThrow(/Invalid Modrinth project/);
+  await expect(lookup(slug,slug,'foreign')).rejects.toThrow(/Mismatched Modrinth release/);
+});
+
 test('only project-level confirmed absence produces an empty inventory; bad IDs cause no traffic',async()=>{
   for(const status of [404,410])expect(await platformFiles(mr,transport(()=>new Response(null,{status})).send)).toEqual([]);
   const api=transport(()=>new Response(null,{status:403}));await expect(platformFiles(mr,api.send)).rejects.toThrow(/403/);
