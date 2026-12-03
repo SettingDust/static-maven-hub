@@ -39,12 +39,23 @@ function crumb(group:string,artifact?:string,version?:string){
   if(version)items.push([version,'']);
   return `<nav class="crumb" aria-label="当前位置">${items.map(([text,url],i)=>i===items.length-1?`<span aria-current="page">${esc(text)}</span>`:`<a href="${url}">${esc(text)}</a>`).join(' / ')}</nav>`;
 }
-function directory(releases:Release[],group?:string){
+type DirectoryEntry={group:string; artifact:string; version?:string};
+function directory(releases:DirectoryEntry[],group?:string){
   const rows=releases.map(r=>{
-    const chips=[[r.group,groupUrl(r.group),'分组'],[r.artifact,projectUrl(r.group,r.artifact),'构件'],[r.version,versionUrl(r),'版本']];
-    return `<div class="coords mono" data-coordinate="${esc(gav(r))}">${chips.map(([text,url,label],i)=>`<a class="chip${i===1?' artifact':''}" aria-label="${label}：${esc(text)}" href="${url}">${esc(text)}</a>`).join('<span aria-hidden="true">:</span>')}<a class="row-target" aria-hidden="true" tabindex="-1" href="${projectUrl(r.group,r.artifact)}"></a></div>`;
+    const chips=[[r.group,groupUrl(r.group),'分组'],[r.artifact,projectUrl(r.group,r.artifact),'构件']];
+    if(r.version)chips.push([r.version,browseVersionUrl(r.group,r.artifact,r.version),'版本']);
+    const coordinate=chips.map(([text])=>text).join(':');
+    return `<div class="coords mono" data-coordinate="${esc(coordinate)}">${chips.map(([text,url,label],i)=>`<a class="chip${i===1?' artifact':''}" aria-label="${label}：${esc(text)}" href="${url}">${esc(text)}</a>`).join('<span aria-hidden="true">:</span>')}<a class="row-target" aria-hidden="true" tabindex="-1" href="${projectUrl(r.group,r.artifact)}"></a></div>`;
   });
   return `${group?crumb(group):''}<div class="layout"><section aria-label="构件目录">${group?`<h1 class="list-title">${esc(group)}</h1>`:''}<label class="search">${search}<input type="search" id="q" placeholder="搜索构件坐标" aria-label="搜索构件坐标"></label><div id="result">${rows.join('')}</div><p ${rows.length?'hidden ':''}id="empty" role="status">${rows.length?'没有匹配的项目':'暂无已发布项目'}</p></section>${aside('index')}</div>`;
+}
+function homeRelease(releases:Release[],index?:Buffer){
+  const xml=index?.toString('utf8')??'';
+  for(const tag of ['latest','release']){
+    const named=xml.match(new RegExp(`<${tag}>([^<]+)</${tag}>`))?.[1];
+    const match=releases.find(r=>r.version===named);
+    if(match)return match;
+  }
 }
 function intro(nav:string,title:string,detail:string){
   return `<div class="intro">${nav}<h1>${esc(title)}</h1><p class="mono">${esc(detail)}</p></div>`;
@@ -82,13 +93,15 @@ export function writeBrowse(pub:string,files:PublishedFile[],indexes?:Map<string
   }
   const assets=join(pub,'assets');mkdirSync(assets);
   for(const name of ['browse.css','browse.js'])copyFileSync(join(import.meta.dir,'browse-assets',name),join(assets,name));
-  const all:Release[]=[];
+  const all:DirectoryEntry[]=[];
   for(const group of [...groups.keys()].sort()){
     const projects=groups.get(group)!,subset:Release[]=[];
     for(const artifact of [...projects.keys()].sort()){
       const versions=projects.get(artifact)!,releases=[...versions.keys()].sort().map(v=>versions.get(v)!);
-      for(const r of releases){page(pub,versionUrl(r),'version',gav(r),version(r));subset.push(r);all.push(r);}
-      page(pub,projectUrl(group,artifact),'project',artifact,project(releases,indexes?.get(`${group.replaceAll('.','/')}/${artifact}/maven-metadata.xml`)));
+      const index=indexes?.get(`${group.replaceAll('.','/')}/${artifact}/maven-metadata.xml`);
+      for(const r of releases){page(pub,versionUrl(r),'version',gav(r),version(r));subset.push(r);}
+      all.push(homeRelease(releases,index)??{group,artifact});
+      page(pub,projectUrl(group,artifact),'project',artifact,project(releases,index));
     }
     page(pub,groupUrl(group),'index',group,directory(subset,group));
   }

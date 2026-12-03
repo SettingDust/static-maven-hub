@@ -23,7 +23,9 @@ test('v1 groups exact GAVs, handles reserved-looking names and suppresses main d
   const manifest=join(temp,'input.json');writeFileSync(manifest,JSON.stringify({version:1,approvedRoots:[root],files}));
   const send=(async(url:string)=>url.endsWith('.jar')?new Response(a.main):new Response(null,{status:410})) as typeof fetch;
   const pub=join(await generateHosting(manifest,join(temp,'before'),send),'public'),home=html(pub);
-  expect([...home.matchAll(/data-coordinate=/g)]).toHaveLength(5);
+  expect([...home.matchAll(/data-coordinate=/g)]).toHaveLength(3);
+  expect(home).toContain('data-coordinate="org.one:demo"');
+  expect(home).not.toContain('aria-label="版本：');
   expect(home).not.toContain('全部项目');expect(html(pub,route('org.one'))).toContain('<h1 class="list-title">org.one</h1>');
   expect(html(pub,route('org.one'))).not.toContain('org.two');
   const project=html(pub,route('org.one','demo'));
@@ -62,9 +64,11 @@ test('v2 exposes only materialized files and their two exact published digests',
 
 test('published release wins only if present, and long identifiers retain distinct reachable routes',()=>workspace(async temp=>{
   const groups=['a'.repeat(120),'a'.repeat(121)],file={source:'author.example',size:22,checked:[],sha1:'a'.repeat(40),sha256:'b'.repeat(64),reason:'测试'};
-  const files=groups.flatMap(g=>['1','2'].map(v=>({...file,path:`${g}/demo/${v}/demo-${v}.jar`})));
+  const files=groups.flatMap(g=>['1','2','10'].map(v=>({...file,path:`${g}/demo/${v}/demo-${v}.jar`})));
   const indexes=new Map(groups.map((g,i)=>[`${g}/demo/maven-metadata.xml`,Buffer.from(`<metadata><versioning><release>${i?'9':'2'}</release></versioning></metadata>`)]));
   const pub=join(temp,'public');mkdirSync(pub);writeBrowse(pub,files,indexes);
+  expect(html(pub)).toContain(`data-coordinate="${groups[0]}:demo:2"`);
+  expect(html(pub)).toContain(`data-coordinate="${groups[1]}:demo"`);
   const links=[...html(pub).matchAll(/aria-label="构件：demo" href="([^"]+)"/g)].map(m=>m[1]);
   expect(new Set(links).size).toBe(2);expect(html(pub,links[0])).toContain('索引 release 2');
   expect(html(pub,links.at(-1)!)).toContain('选定固定版本 1');
