@@ -27,7 +27,6 @@ test('only protected main manifest pushes can authorize the hosted read-only val
     "github.repository == 'SettingDust/static-maven-hub'", "github.event_name == 'push'",
     "github.ref == 'refs/heads/main'", 'github.ref_protected',
     '!github.event.deleted', '!github.event.created', '!github.event.forced',
-    "vars.STATIC_LIVE_ENABLED == 'true'", "vars.STATIC_ACTIONS_FREE_VERIFIED == 'true'",
   ]);
   expect(Object.keys(job).sort()).toEqual(['if', 'name', 'runs-on', 'steps', 'timeout-minutes']);
   const [checkout, change, setup, checks] = job.steps;

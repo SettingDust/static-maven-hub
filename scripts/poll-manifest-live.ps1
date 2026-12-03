@@ -18,9 +18,6 @@ function GitMirror([string[]]$GitArgs) {
 }
 $pollLock = [IO.File]::Open((Join-Path $root 'poll.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
 try {
-    foreach ($key in 'STATIC_LIVE_ENABLED','STATIC_ACTIONS_FREE_VERIFIED') {
-        if ((Github "actions/variables/$key").value -cne 'true') { Write-Output "Disabled: $key"; return }
-    }
     $branch = Github 'branches/main'
     if (!$branch.protected) { throw 'main must be protected' }
     $current = $branch.commit.sha

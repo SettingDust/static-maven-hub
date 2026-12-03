@@ -19,8 +19,7 @@ jobs:
     if: >-
       github.repository == 'SettingDust/static-maven-hub' && github.event_name == 'push' &&
       github.ref == 'refs/heads/main' && github.ref_protected &&
-      !github.event.deleted && !github.event.created && !github.event.forced &&
-      vars.STATIC_LIVE_ENABLED == 'true' && vars.STATIC_ACTIONS_FREE_VERIFIED == 'true'
+      !github.event.deleted && !github.event.created && !github.event.forced
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

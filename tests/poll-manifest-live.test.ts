@@ -56,8 +56,6 @@ exit ([int]$env:POLL_PUBLISH_EXIT)
   const run = { id: 42, run_attempt: 2, path: '.github/workflows/manifest-live.yml', status: 'completed',
     conclusion: 'success', head_sha: head, head_repository: { full_name: repo } };
   const routes: Record<string, unknown> = {
-    'actions/variables/STATIC_LIVE_ENABLED': { value: 'true' },
-    'actions/variables/STATIC_ACTIONS_FREE_VERIFIED': { value: 'true' },
     'branches/main': { protected: true, commit: { sha: current } },
     [change(current)]: [{ sha: manifestChange }], [change(head)]: [{ sha: manifestChange }],
     'actions/workflows/manifest-live.yml/runs?branch=main&event=push&per_page=1': { workflow_runs: [run] },
