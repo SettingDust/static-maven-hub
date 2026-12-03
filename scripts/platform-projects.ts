@@ -41,7 +41,7 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
   const reasons=new Map<string,string>(),platform=new Map<string,PlatformFile>();
   for(const {group,artifact,root,platforms} of projects){
     const ga=group.replaceAll('.','/')+'/'+artifact,mixed=platforms.length>0;
-    const versions=new Set(root ? await authorVersions(root,group,artifact,send,h,mixed) : []);
+    const versions=new Set(root ? await authorVersions(root,group,artifact,send,h) : []);
     const offered=new Map<string,Map<string,PlatformFile[]>>();
     for(const s of platforms)for(const f of await platformFiles(s,send)){
       const identity=JSON.parse(f.id).slice(0,3).join(':');

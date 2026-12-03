@@ -60,6 +60,18 @@ test('confirmed missing GA index falls back to same-root local index; throttling
   a.failures.set(metadataPath,429);const i=a.hits.length;await expect(build('unknown-index')).rejects.toThrow();expect(a.hits.slice(i)).not.toContain('GET '+alt);expect(existsSync(join(temp,'unknown-index'))).toBe(false);
 }));
 
+test('absent author indexes do not block other registered projects',()=>fixture(async({a,manifest,build,redirects})=>{
+  const {projects}=projectManifest(root), ga='org/example/pending/';
+  const registration=JSON.stringify({version:2,projects:[{...projects[0],coordinate:'org.example:pending'},...projects]});
+  writeFileSync(manifest,registration);
+  const standard=ga+'maven-metadata.xml',local=ga+'maven-metadata-local.xml';
+  a.failures.set(standard,404);a.failures.set(local,410);
+  const pack=await build('partial');expect(redirects(pack)).toContain(root+first+'.jar');
+  expect(a.hits).toContain('GET '+local);expect(existsSync(join(pack,'public/maven',ga))).toBe(false);
+  expect(readFileSync(manifest,'utf8')).toBe(registration);
+  a.failures.set(local,503);await expect(build('unknown')).rejects.toThrow();
+}));
+
 test('project registration rejects per-file knobs and unsupported sources before contacting origin',()=>fixture(async({manifest,a,temp,build})=>{
   const p=projectManifest(root).projects[0];
   for(const projects of [[{...p,version:'1.0'}],[{...p,files:[]}],[{...p,coordinate:'org.example:demo:1.0'}],[{...p,sources:[{type:'modrinth',projectId:'../demo'}]}],[{...p,sources:[{type:'maven',root:'http://author.example/'}]}],[p,p]]){

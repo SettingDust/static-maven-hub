@@ -57,10 +57,10 @@ export function versionIndex(group:string,artifact:string,versions:Iterable<stri
   return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<metadata><groupId>${group}</groupId><artifactId>${artifact}</artifactId><versioning><versions>${Array.from(versions,v=>`<version>${v}</version>`).join('')}</versions></versioning></metadata>\n`);
 }
 
-export async function authorVersions(root:string,group:string,artifact:string,send:typeof fetch,h:Helpers,optional:boolean){
+export async function authorVersions(root:string,group:string,artifact:string,send:typeof fetch,h:Helpers){
   const ga=group.replaceAll('.','/')+'/'+artifact;
   for(const name of ['maven-metadata.xml','maven-metadata-local.xml']){
-    const path=ga+'/'+name,url=root+path,response=await request(url,'GET',send,optional || name==='maven-metadata.xml');
+    const path=ga+'/'+name,url=root+path,response=await request(url,'GET',send,true);
     if(!response)continue;
     const index=await bytes(response,url);
     for(const alg of ['sha1','sha256'])await h.sidecar({path,url},alg,createHash(alg).update(index).digest('hex'),send);
