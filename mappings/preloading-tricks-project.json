@@ -4,7 +4,10 @@
     {
       "coordinate": "settingdust.preloading_tricks:PreloadingTricks",
       "sources": [
-        { "type": "maven", "root": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/" }
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/"
+        }
       ]
     }
   ]
