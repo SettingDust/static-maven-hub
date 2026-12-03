@@ -13,6 +13,15 @@
           "projectId": "FFeAJNCx"
         }
       ]
+    },
+    {
+      "coordinate": "earth.terrarium:cloche",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://maven.msrandom.net/repository/cloche/"
+        }
+      ]
     }
   ]
 }
