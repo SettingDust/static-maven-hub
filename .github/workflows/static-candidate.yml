@@ -74,7 +74,7 @@ jobs:
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/static-candidate"
-          bun run scripts/candidate.ts mappings/preloading-tricks-project.json "$out"
+          bun run scripts/candidate.ts mappings/projects.json "$out"
           bun run scripts/candidate.ts verify "$out"
           test "$(du --apparent-size -sb "$out" | cut -f1)" -le 67108864
           sha256sum "$out/hosting.tar" >> "$GITHUB_STEP_SUMMARY"

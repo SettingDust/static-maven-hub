@@ -3,7 +3,7 @@ name: Manifest live
 on:
   push:
     branches: [main]
-    paths: [mappings/preloading-tricks-project.json]
+    paths: [mappings/projects.json]
 
 permissions:
   contents: read
@@ -34,7 +34,7 @@ jobs:
           BEFORE: ${{ github.event.before }}
         run: |
           set -euo pipefail
-          manifest=mappings/preloading-tricks-project.json
+          manifest=mappings/projects.json
           [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
           git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
           changed=$(git diff --no-renames --name-only "$BEFORE" "$GITHUB_SHA" -- "$manifest")

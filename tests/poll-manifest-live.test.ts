@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
-const repo = 'SettingDust/static-maven-hub', manifest = 'mappings/preloading-tricks-project.json';
+const repo = 'SettingDust/static-maven-hub', manifest = 'mappings/projects.json';
 const poll = resolve(import.meta.dir, '../scripts/poll-manifest-live.ps1');
 let tmp: string, origin: string, manifestChange: string, head: string, current: string;
 let env: NodeJS.ProcessEnv;

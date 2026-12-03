@@ -2,7 +2,7 @@ import {expect, test} from 'bun:test';
 import {readFileSync} from 'node:fs';
 
 const workflow = Bun.YAML.parse(readFileSync(new URL('../.github/workflows/manifest-live.yml', import.meta.url), 'utf8')) as any;
-const manifest = 'mappings/preloading-tricks-project.json';
+const manifest = 'mappings/projects.json';
 
 test('only protected main manifest pushes can authorize the hosted read-only validation job', () => {
   expect(workflow.name).toBe('Manifest live');

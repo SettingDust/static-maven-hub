@@ -15,7 +15,7 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 Set-StrictMode -Version Latest
 $site = 'static-maven-hub'
-$manifest = 'mappings/preloading-tricks-project.json'
+$manifest = 'mappings/projects.json'
 function Require($ok,[string]$reason) { if (!$ok) { throw $reason } }
 function LocalPath([string]$path) {
     Require ($path -match '^[A-Za-z]:[\\/]' -and (Test-Path -LiteralPath $path)) "Expected existing absolute local path: $path"

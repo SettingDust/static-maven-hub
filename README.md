@@ -50,7 +50,7 @@ curl.exe -I "$hub/maven/settingdust/preloading_tricks/PreloadingTricks/3.7.3/Pre
 
 ```powershell
 $out = Join-Path $env:TEMP ('hub-release-' + [guid]::NewGuid().ToString('N'))
-bun run scripts/firebase-hosting.ts mappings/preloading-tricks-project.json $out
+bun run scripts/firebase-hosting.ts mappings/projects.json $out
 if ($LASTEXITCODE -ne 0) { throw '构建失败，勿继续' }
 Get-ChildItem "$out/public" -Recurse -File
 # 可选：本机预览，需要 Firebase CLI；Ctrl+C 退出。
@@ -62,7 +62,7 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 
 右栏默认 Gradle Kotlin，可切换 Maven 并复制当前片段。首页和分组页提供仓库地址，项目页提供选中固定版本的依赖，版本页提供两者。片段使用当前站点地址；本机预览时不会指向正式站。没有主 JAR 时只给仓库配置与文件入口。没有已发布 release 标记时，项目侧栏标出按稳定顺序选中的固定版本，不将它当作最新版。
 
-[项目级示例](mappings/preloading-tricks-project.json) 与[旧版逐文件示例](mappings/preloading-tricks.json) 是两种输入：前者自动发现版本；后者固定 `3.7.3` 的两个描述和六个 JAR，可用同一条命令打包。建议使用不可变的作者内容；否则构建后原站换字节，客户端严格校验会失败。构建需要可达的作者 HTTPS 源；若网络要求代理，请按本机政策配置进程环境，勿将代理凭据写入 Git。
+[项目登记表](mappings/projects.json) 与[旧版逐文件示例](mappings/preloading-tricks.json) 是两种输入：前者自动发现版本；后者固定 `3.7.3` 的两个描述和六个 JAR，可用同一条命令打包。建议使用不可变的作者内容；否则构建后原站换字节，客户端严格校验会失败。构建需要可达的作者 HTTPS 源；若网络要求代理，请按本机政策配置进程环境，勿将代理凭据写入 Git。
 
 版本发现以作者索引为准，不扫描或猜测历史目录。标准 `maven-metadata.xml` 确认缺失时才尝试同一坐标下的 `maven-metadata-local.xml`；限流或超时不能触发回退。示例所固定提交的后者列出 `3.7.4`，没有列出 `3.7.3`，v2 实际构建了索引中的 `3.7.4`，生成主包、`sources` 和四个 `platform-*` 的直跳规则，而非把旧 v1 的 `3.7.3` 算作自动发现。
 固定提交不会随作者分支更新。若要下次生成时发现新发布，应登记经审查、索引会更新且已发布文件保持不变的仓库根；不要为了跟踪新版而跳过字节校验。
@@ -80,7 +80,7 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 
 ```powershell
 $candidate = Join-Path $env:TEMP ('hub-candidate-' + [guid]::NewGuid().ToString('N'))
-bun run scripts/candidate.ts mappings/preloading-tricks-project.json $candidate
+bun run scripts/candidate.ts mappings/projects.json $candidate
 if ($LASTEXITCODE -ne 0) { throw '候选包生成失败' }
 bun run scripts/candidate.ts verify $candidate
 ```

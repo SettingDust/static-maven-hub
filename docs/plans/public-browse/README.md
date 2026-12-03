@@ -31,5 +31,5 @@
 
 ## 实施入口
 
-从仓库根目录运行 `bun run scripts/firebase-hosting.ts mappings/preloading-tricks-project.json <不存在的临时输出目录>`。受控数据从 `tests/fixtures/static-author.ts` 起步，沿用 `tests/firebase-projects.test.ts`、`tests/firebase-hosting.test.ts` 和 `scripts/firebase-smoke.ts`。客户端检查另需 Firebase CLI、OpenSSL、Maven、Gradle 和 JDK；浏览器验收需可运行的桌面浏览器。生成步骤不要直接修改正式发布包。生产代码不得引用本计划包来加载运行时资源。
+从仓库根目录运行 `bun run scripts/firebase-hosting.ts mappings/projects.json <不存在的临时输出目录>`。受控数据从 `tests/fixtures/static-author.ts` 起步，沿用 `tests/firebase-projects.test.ts`、`tests/firebase-hosting.test.ts` 和 `scripts/firebase-smoke.ts`。客户端检查另需 Firebase CLI、OpenSSL、Maven、Gradle 和 JDK；浏览器验收需可运行的桌面浏览器。生成步骤不要直接修改正式发布包。生产代码不得引用本计划包来加载运行时资源。
 

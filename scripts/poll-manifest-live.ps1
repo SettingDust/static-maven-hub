@@ -3,7 +3,7 @@
 $ErrorActionPreference = 'Stop'
 $repo = 'SettingDust/static-maven-hub'
 $workflow = '.github/workflows/manifest-live.yml'
-$manifest = 'mappings/preloading-tricks-project.json'
+$manifest = 'mappings/projects.json'
 $root = $env:STATIC_PUBLISHER_ROOT
 if (!$root -or ![IO.Path]::IsPathFullyQualified($root)) { throw 'Set STATIC_PUBLISHER_ROOT to the persistent publisher directory' }
 function Github([string]$path) {

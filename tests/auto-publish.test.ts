@@ -8,7 +8,7 @@ import { packSite } from '../scripts/candidate';
 const driver = fileURLToPath(new URL('../scripts/auto-publish.ps1', import.meta.url));
 const pwsh = Bun.which('pwsh');
 const site = 'static-maven-hub';
-const manifest = 'mappings/preloading-tricks-project.json';
+const manifest = 'mappings/projects.json';
 const commit = 'a'.repeat(40);
 function makeCandidate(dir: string, config: Record<string, unknown> = { hosting: { public: 'public' } }) {
   const tree = join(dir, 'staging'), candidate = join(dir, 'candidate');
@@ -141,7 +141,7 @@ Require (($events -join ',') -ceq 'billing,manifest,live,deploy,live,confirm' -a
 
 test('manifest freshness needs the authenticated private blob AND the last edit; detects change then revert', () => {
   expect(runPS(String.raw`
-$gh='MockGh'; $manifest='mappings/preloading-tricks-project.json'; $blob='b'*40; $env:STATIC_MANIFEST_CHANGE='a'*40
+$gh='MockGh'; $manifest='mappings/projects.json'; $blob='b'*40; $env:STATIC_MANIFEST_CHANGE='a'*40
 $script:response=$blob; $script:change=$env:STATIC_MANIFEST_CHANGE
 function MockGh { $global:LASTEXITCODE=0; if ($args -contains ('repos/SettingDust/static-maven-hub/contents/'+$manifest+'?ref=main')) { return $response }; if ($args -contains "repos/SettingDust/static-maven-hub/commits?sha=main&path=$manifest&per_page=1") { return $change }; throw 'unexpected API request' }
 AssertCurrentManifest
@@ -170,7 +170,7 @@ test('candidate provenance rejects mismatched HEAD, packager, manifest bytes or 
   expect(runPS(String.raw`
 $dir=Join-Path $env:TEST_ROOT candidate
 $m=ReadJson (Join-Path $dir candidate.json); $env:GITHUB_SHA='a'*40; $platform=$true
-$manifest='mappings/preloading-tricks-project.json'; $inputDigest='b'*64; $packagerHash='c'*64
+$manifest='mappings/projects.json'; $inputDigest='b'*64; $packagerHash='c'*64
 $guards=@($ast.FindAll({param($n) $n -is [System.Management.Automation.Language.CommandAst] -and $n.GetCommandName() -eq 'Require' -and $n.Extent.Text.Contains('Candidate provenance mismatch')},$true))
 Require ($guards.Count -eq 1) 'cannot locate candidate provenance check'
 $guard=[ScriptBlock]::Create($guards[0].Extent.Text); & $guard

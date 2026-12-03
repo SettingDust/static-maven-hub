@@ -5,7 +5,7 @@ content:
   - name: registrations
     label: Maven 项目登记
     type: file
-    path: mappings/preloading-tricks-project.json
+    path: mappings/projects.json
     format: json
     operations:
       create: false

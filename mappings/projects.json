@@ -1,0 +1,234 @@
+{
+  "version": 2,
+  "projects": [
+    {
+      "coordinate": "settingdust.preloading_tricks:PreloadingTricks",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/"
+        },
+        {
+          "type": "modrinth",
+          "projectId": "FFeAJNCx"
+        }
+      ]
+    },
+    {
+      "coordinate": "earth.terrarium:cloche",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/cloche/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:class-extension-annotations",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:class-extensions-gradle-plugin",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:classpath-api-stubs",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:java-class-extensions-processor",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:java-expect-actual-annotations",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:java-expect-actual-processor",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:java-processor-util",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:jvm-virtual-source-sets",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:kmp-actual-stub-annotations",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:kmp-actual-stubs-compiler-plugin",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:kotlin-class-extensions-plugin",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:codev-forge-runtime",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-access-widener",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-core",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-decompiler",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-fabric",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-forge",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-includes",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-mixins",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-remapper",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev-runs",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:minecraft-codev",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "net.msrandom:side-annotations",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/minecraft-codev/maven/"
+        }
+      ]
+    }
+  ]
+}

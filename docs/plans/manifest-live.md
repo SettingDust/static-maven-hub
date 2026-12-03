@@ -4,7 +4,7 @@
 
 ## 发布路径
 
-1. 在 main 更改 `mappings/preloading-tricks-project.json`。GitHub Actions 的 **Manifest live / Validate manifest** 在 GitHub 托管 runner 上验证受控用例，无 Firebase 写权限。
+1. 在 main 更改 `mappings/projects.json`。GitHub Actions 的 **Manifest live / Validate manifest** 在 GitHub 托管 runner 上验证受控用例，无 Firebase 写权限。
 2. 可信发布机周期调用管理员安装的 `poll-manifest-live.ps1 -Mirror ABS_GIT_REPO`。它用只读 GitHub 身份读取设置、分支保护、workflow run 和对应 attempt 的 job；只有成功验证且仍是最新 manifest 的提交才会被检出。非 manifest 的后续提交不影响该次发布；旧的、跳过的或失败的 run 不晋级。
 3. 发布机从已验证 SHA 构建，通过 Firebase 核对本站当前 live release，使用之前已激活的候选及摘要作为历史；验证并部署同一份归档，不用最后一次构建冒充当前线上版本。上线成绩以可信发布机日志、Firebase live release 和实际站点结果为准，Actions 绿色本身只说明验证通过。
 
