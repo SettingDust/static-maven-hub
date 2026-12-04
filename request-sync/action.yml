@@ -1,0 +1,9 @@
+name: Request Static Maven Hub sync
+description: Request a refresh of the Hub's registered upstream sources
+inputs:
+  token:
+    description: Short-lived installation token with Actions write access to SettingDust/static-maven-hub
+    required: true
+runs:
+  using: node24
+  main: index.cjs

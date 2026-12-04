@@ -37,15 +37,15 @@ def record(name, data):
     return {'path': name, 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
 
 
-def pkg(path, sha, manifest, packager, title):
+def pkg(path, sha, manifest, packager, title, *, choices=None, redirects=None, mtime=0):
     path.mkdir()
-    cfg = {'hosting': {'public': 'public', 'headers': [], 'redirects': []}}
+    cfg = {'hosting': {'public': 'public', 'headers': [], 'redirects': redirects or []}}
     files = {'firebase.json': json.dumps(cfg).encode(), 'public/index.html': title}
     with tarfile.open(path / 'hosting.tar', 'w', format=tarfile.USTAR_FORMAT) as tar:
         for name, body in files.items():
-            member = tarfile.TarInfo(name); member.size = len(body); tar.addfile(member, io.BytesIO(body))
+            member = tarfile.TarInfo(name); member.size = len(body); member.mtime = mtime; tar.addfile(member, io.BytesIO(body))
     archive = record('hosting.tar', (path / 'hosting.tar').read_bytes())
-    sel = json.dumps({'version': 1, 'site': d.SITE, 'archiveSha256': archive['sha256'], 'choices': {}}).encode()
+    sel = json.dumps({'version': 1, 'site': d.SITE, 'archiveSha256': archive['sha256'], 'choices': choices or {}}).encode()
     (path / 'selections.json').write_bytes(sel)
     m = {'version': 2, 'commit': sha, 'tools': {'packager': {'source': 'HEAD', 'sha256': d.digest(packager)}}, 'input': record(d.INPUT, manifest), 'archive': archive, 'selections': record('selections.json', sel), 'files': [record(n, b) for n, b in files.items()]}
     (path / 'candidate.json').write_text(json.dumps(m))
@@ -62,10 +62,10 @@ class Hosting:
     def permissions(self): pass
     def upload(self, package, intent):
         if self.upload_timeout: raise TimeoutError('No confirmed finalized version')
-        return 'v2'
+        return 'v' + str(self.writes + 2)
     def release(self, pending):
         self.writes += 1
-        self.active.update(version=pending['version'], release='2', message=pending['marker'])
+        self.active.update(version=pending['version'], release=str(int(self.active['release']) + 1), message=pending['marker'], type='DEPLOY')
         if self.post_timeout: raise TimeoutError('Release response lost')
     def smoke(self, pkg, old):
         if self.fail_http: raise ValueError('HTTP acceptance failed')
@@ -178,8 +178,76 @@ class DriverTest(unittest.TestCase):
         s = d.state(self.hist); s['active'] = dict(first, release='3'); d.persist(self.hist, s, 'Record independent authorized rollback')
         self.cloud.active.update(version='old', release='3', type='ROLLBACK')
         with patch.dict(os.environ, EXPECTED_HISTORY_SHA=d.tip(self.hist), EXPECTED_BASE_RELEASE='3'):
-            with self.assertRaisesRegex(ValueError, 'Previously activated SHA'): self.deploy()
+            with self.assertRaisesRegex(ValueError, 'Rolled-back content'): self.deploy()
         self.assertEqual(self.cloud.writes, 1)
+
+    def candidate(self, directory, body, **kw):
+        return pkg(self.hist.parent / directory, d.tip(self.source), (self.source / d.INPUT).read_bytes(),
+                   (self.source / 'scripts/candidate.ts').read_bytes(), body, **kw)
+
+    def refresh(self, package):
+        with patch.dict(os.environ, GITHUB_SHA=d.tip(self.source), EXPECTED_HISTORY_SHA=d.tip(self.hist),
+                        EXPECTED_BASE_RELEASE=self.cloud.active['release']):
+            d.deploy(self.hist, package, self.source, self.cloud)
+
+    def test_same_commit_refresh_then_repacked_noop(self):
+        self.deploy()
+        changed = self.candidate('changed', b'new upstream release')
+        self.refresh(changed)
+        self.assertEqual(self.cloud.writes, 2)
+        head = d.tip(self.hist)
+        duplicate = self.candidate('repacked', b'new upstream release', mtime=123)
+        self.assertNotEqual(duplicate.identity['archive'], changed.identity['archive'])
+        self.refresh(duplicate)
+        self.assertEqual(d.tip(self.hist), head)
+        self.assertEqual(self.cloud.writes, 2)
+
+    def test_selection_and_route_changes_are_visible(self):
+        route = {'regex': r'^/maven/a/v/a\.jar$', 'destination': 'https://one.invalid/a.jar', 'type': 302}
+        key = 'a/v/a.jar'
+        self.refresh(self.candidate('one', b'new', choices={key:'one'}, redirects=[route]))
+        self.refresh(self.candidate('two', b'new', choices={key:'two'}, redirects=[route]))
+        self.refresh(self.candidate('three', b'new', choices={key:'two'}, redirects=[dict(route, destination='https://two.invalid/a.jar')]))
+        self.assertEqual(self.cloud.writes, 3)
+
+    def test_exact_route_order_is_not_deployable_change_or_rollback_bypass(self):
+        routes = [{'regex': r'^/maven/' + k + r'\.jar$', 'destination': 'https://one.invalid/' + k, 'type': 302} for k in ('a', 'b')]
+        keep = d.state(self.hist)['active']
+        one = self.candidate('one', b'new', redirects=routes)
+        reordered = self.candidate('reordered', b'new', redirects=routes[::-1])
+        self.assertNotEqual(one.config, reordered.config)  # Actual upload order is preserved.
+        self.refresh(one)
+        head = d.tip(self.hist)
+        self.refresh(reordered)
+        self.assertEqual(d.tip(self.hist), head)
+        s = d.state(self.hist); s['active'] = dict(keep, release='3')
+        d.persist(self.hist, s, 'Record confirmed rollback')
+        self.cloud.active.update(version=keep['version'], release='3', type='ROLLBACK')
+        with self.assertRaisesRegex(ValueError, 'Rolled-back content'): self.refresh(reordered)
+        self.assertEqual(self.cloud.writes, 1)
+
+    def test_redirect_must_match_only_one_literal_path(self):
+        route = {'destination': 'https://one.invalid/a.jar', 'type': 302}
+        with self.assertRaisesRegex(ValueError, 'Invalid JAR redirect'):
+            self.candidate('overlap', b'new', redirects=[dict(route, regex=r'^/maven/a.b\.jar$'), dict(route, regex=r'^/maven/axb\.jar$')])
+        with self.assertRaisesRegex(ValueError, 'Invalid JAR redirect'):
+            self.candidate('duplicate', b'new', redirects=[dict(route, regex=r'^/maven/a\-b\.jar$'), dict(route, regex=r'^/maven/a-b\.jar$')])
+
+
+    def test_refresh_on_docs_only_head_and_no_content_rollback_resurrection(self):
+        self.deploy()
+        keep = d.state(self.hist)['active']
+        self.refresh(self.candidate('bad', b'bad'))
+        s = d.state(self.hist); s['active'] = dict(keep, release='4')
+        d.persist(self.hist, s, 'Record confirmed rollback')
+        self.cloud.active.update(version=keep['version'], release='4', type='ROLLBACK')
+        (self.source / 'docs.md').write_text('refresh documentation'); commit(self.source, 'docs only')
+        with self.assertRaisesRegex(ValueError, 'Rolled-back content'):
+            self.refresh(self.candidate('bad-again', b'bad', mtime=321))
+        self.refresh(self.candidate('current', b'new'))
+        self.assertEqual(self.cloud.writes, 2)
+        self.refresh(self.candidate('fixed', b'fixed'))
+        self.assertEqual(self.cloud.writes, 3)
 
     def test_release_and_recovery_without_financial_apis(self):
         # Use the real IAM check with a transport that refuses every other API.
