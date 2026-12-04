@@ -38,7 +38,7 @@ test('complete package redirects only the exact JAR, preserves description bytes
     for(const p of [base+'.jarx',base.replace('1.0','1Z0')+'.jar',base+'-sources.jar']) expect(new RegExp(redirect.regex).test('/maven/'+p)).toBe(false);
     expect(config.hosting.headers[0].headers[0].value).toContain('no-store');
     expect(readdirSync(join(out,'public')).sort()).toEqual(['404.html','assets','browse','index.html','maven']);
-    expect(readFileSync(join(out,'public/404.html'),'utf8')).toContain('<a href="/">浏览 Maven 目录</a>');
+    expect(readFileSync(join(out,'public/404.html'),'utf8')).toContain('<a href="/">Browse the Maven catalog</a>');
     for(const [ext,bytes] of Object.entries(data)) {
       const path=join(out,'public/maven',file(ext).path);
       if(ext==='jar') expect(existsSync(path)).toBe(false); else expect(readFileSync(path)).toEqual(bytes);

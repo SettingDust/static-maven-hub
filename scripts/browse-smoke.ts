@@ -45,7 +45,7 @@ try{
   await withHosting(partial,tmp,partialChecks);
   // Older, still-approved package has just org.example:demo:1.0, never 2.0.
   await withHosting(approvedRollback,tmp,async()=>{await partialChecks();await probe('/maven/'+otherPom,404);});
-  const empty=await build('empty',{...mapped,files:[]});await withHosting(empty,tmp,async()=>{const n=a.hits.length;await probe(link('1.0'),404);await probe('/maven/'+first+'.jar',404);const r=await fetch(site);assert.equal(r.status,200);const html=await r.text();assert.ok(!html.includes('href="/browse/'));assert.match(html,/暂无已发布项目/);assert.equal(a.hits.length,n);});
+  const empty=await build('empty',{...mapped,files:[]});await withHosting(empty,tmp,async()=>{const n=a.hits.length;await probe(link('1.0'),404);await probe('/maven/'+first+'.jar',404);const r=await fetch(site);assert.equal(r.status,200);const html=await r.text();assert.ok(!html.includes('href="/browse/'));assert.match(html,/No published projects/);assert.equal(a.hits.length,n);});
   writeFileSync(join(evidence,'result.json'),JSON.stringify({passed:true,clients:Bun.argv.includes('--clients'),switches},null,2));
   console.log('PASS. Evidence:',evidence);
 }finally{writeFileSync(join(evidence,'author-hits.json'),JSON.stringify(a.hits,null,2));await origin.stop(true);rmSync(tmp,{recursive:true,force:true});}

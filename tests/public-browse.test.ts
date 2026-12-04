@@ -24,23 +24,23 @@ test('v1 groups exact GAVs, preserves coordinate spelling and suppresses main de
   const pub=join(await generateHosting(manifest,join(temp,'before'),send),'public'),home=html(pub);
   expect([...home.matchAll(/data-coordinate=/g)]).toHaveLength(3);
   expect(home).toContain('data-coordinate="org.one:demo"');
-  expect(home).not.toContain('aria-label="版本：');
-  expect(home).not.toContain('全部项目');expect(html(pub,route('org.one'))).toContain('<h1 class="list-title">org.one</h1>');
+  expect(home).not.toContain('aria-label="Version: ');
+  expect(home).not.toContain('All projects');expect(html(pub,route('org.one'))).toContain('<h1 class="list-title">org.one</h1>');
   expect(html(pub,route('org.one'))).not.toContain('org.two');
   const project=html(pub,route('org.one','demo'));
-  expect(project).toContain('选定固定版本 1.0');expect(project).toContain('data-repo="false" data-gav="org.one:demo:1.0"');
+  expect(project).toContain('Selected version 1.0');expect(project).toContain('data-repo="false" data-gav="org.one:demo:1.0"');
   expect([...project.matchAll(/<strong class="mono">([^<]+)<\/strong>/g)].map(m=>m[1])).toEqual(['2.0','1.0']);
   for(const page of [route('org.two','Mod.Name'), route('org.two','Mod.Name','1.0')]){
-    const text=html(pub,page);expect(text).toContain('仅附件');expect(text).toContain('data-repo="true" data-gav=""');
+    const text=html(pub,page);expect(text).toContain('Attachments only');expect(text).toContain('data-repo="true" data-gav=""');
   }
   const version=html(pub,route('org.two','Mod.Name','1.0'));
   expect(version).toContain('href="/maven/'+paths[3]+'"');expect(version).not.toContain('origin-private-path');
-  expect(html(pub,route('org.two','demo','1.+'))).toContain('非固定依赖表达式');
+  expect(html(pub,route('org.two','demo','1.+'))).toContain('not a fixed version');
   expect(existsSync(join(pub,'maven/org/one/demo/maven-metadata.xml'))).toBe(false);
   writeFileSync(manifest,JSON.stringify({version:1,approvedRoots:[root],files:files.slice(0,1)}));
   const after=join(await generateHosting(manifest,join(temp,'after'),send),'public');
   expect(existsSync(join(after,route('org.one','demo','1.0')))).toBe(false);
-  expect(existsSync(join(after,route('org.two')))).toBe(false);expect(html(after,route('org.one','demo'))).toContain('选定固定版本 2.0');
+  expect(existsSync(join(after,route('org.two')))).toBe(false);expect(html(after,route('org.one','demo'))).toContain('Selected version 2.0');
 }));
 
 test('v2 exposes only materialized files and their two exact published digests',()=>workspace(async temp=>{
@@ -55,9 +55,9 @@ test('v2 exposes only materialized files and their two exact published digests',
   }
   const panels=[...version.matchAll(/<div class="values">(.*?)<small role="status"><\/small>/g)];
   expect(panels).toHaveLength(5);
-  for(const [,body] of panels)expect(body).toMatch(/^(<div class="sum"><strong>SHA-256<\/strong><button [^>]+>复制<\/button><code>[a-f0-9]{64}<\/code><\/div>)(<div class="sum"><strong>SHA-1<\/strong><button [^>]+>复制<\/button><code>[a-f0-9]{40}<\/code><\/div>)$/);
+  for(const [,body] of panels)expect(body).toMatch(/^(<div class="sum"><strong>SHA-256<\/strong><button [^>]+>Copy<\/button><code>[a-f0-9]{64}<\/code><\/div>)(<div class="sum"><strong>SHA-1<\/strong><button [^>]+>Copy<\/button><code>[a-f0-9]{40}<\/code><\/div>)$/);
   for(const hidden of ['作者来源','已核对作者摘要','选取依据','构建时已读取','author.example'])expect(version).not.toContain(hidden);
-  expect(html(pub,route('org.example','demo'))).toContain('选定固定版本 1.0');
+  expect(html(pub,route('org.example','demo'))).toContain('Selected version 1.0');
   expect(html(pub)).not.toContain('PreloadingTricks');expect(a.hits.filter(h=>h==='GET '+first+'.jar')).toHaveLength(1);
 }));
 
@@ -68,17 +68,17 @@ test('published release wins only if present, and long identifiers retain distin
   const pub=join(temp,'public');mkdirSync(pub);writeBrowse(pub,files,indexes);
   expect(html(pub)).toContain(`data-coordinate="${groups[0]}:demo:2"`);
   expect(html(pub)).toContain(`data-coordinate="${groups[1]}:demo"`);
-  const groupLinks=[...html(pub).matchAll(/aria-label="分组：([^"]+)" href="([^"]+)"/g)];
+  const groupLinks=[...html(pub).matchAll(/aria-label="Group: ([^"]+)" href="([^"]+)"/g)];
   expect(groupLinks).toHaveLength(2);
   for(const [,g,url] of groupLinks){
     const groupPage=html(pub,url);
     const groupRows=[...groupPage.matchAll(/data-coordinate="([^"]+)"/g)].map(m=>m[1]);
     expect(groupRows).toEqual([g===groups[0]?`${g}:demo:2`:`${g}:demo`]);
-    const projectLink=groupPage.match(/aria-label="构件：demo" href="([^"]+)"/)![1];
+    const projectLink=groupPage.match(/aria-label="Artifact: demo" href="([^"]+)"/)![1];
     const versions=[...html(pub,projectLink).matchAll(/<strong class="mono">([^<]+)<\/strong>/g)].map(m=>m[1]);
     expect(versions).toEqual(['10','2','1']);
   }
-  const links=[...html(pub).matchAll(/aria-label="构件：demo" href="([^"]+)"/g)].map(m=>m[1]);
-  expect(new Set(links).size).toBe(2);expect(html(pub,links[0])).toContain('索引 release 2');
-  expect(html(pub,links.at(-1)!)).toContain('选定固定版本 1');
+  const links=[...html(pub).matchAll(/aria-label="Artifact: demo" href="([^"]+)"/g)].map(m=>m[1]);
+  expect(new Set(links).size).toBe(2);expect(html(pub,links[0])).toContain('Indexed release 2');
+  expect(html(pub,links.at(-1)!)).toContain('Selected version 1');
 }));

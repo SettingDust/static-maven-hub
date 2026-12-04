@@ -35,14 +35,14 @@ select('g');
 async function copy(element, status, label = '') {
   try {
     await navigator.clipboard.writeText(element.textContent);
-    status.textContent = ('已复制 ' + label).trim();
+    status.textContent = ('Copied ' + label).trim();
   } catch {
     const range = document.createRange();
     range.selectNodeContents(element);
     const selection = getSelection();
     selection.removeAllRanges();
     selection.addRange(range);
-    status.textContent = '已选中，请手动复制';
+    status.textContent = 'Text selected. Copy it manually.';
   }
 }
 el('copy').addEventListener('click', () => copy(el('code'), el('msg')));

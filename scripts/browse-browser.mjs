@@ -18,7 +18,7 @@ const visible=()=>page.locator('.coords:visible').count();
 async function paste(button,status,source){
   const expected=await page.locator(source).textContent();await page.locator(button).click();
   const label=await page.locator(source).evaluate(e=>e.closest('.sum')?.querySelector('strong')?.textContent||'');
-  await page.waitForFunction(([sel,label])=>document.querySelector(sel).textContent===('已复制 '+label).trim(),[status,label]);
+  await page.waitForFunction(([sel,label])=>document.querySelector(sel).textContent===('Copied '+label).trim(),[status,label]);
   await page.evaluate(()=>{let t=document.createElement('textarea');t.id='paste-target';document.body.append(t);t.focus()});
   await page.keyboard.press(process.platform==='darwin'?'Meta+V':'Control+V');
   const result=await page.locator('#paste-target').inputValue();await page.locator('#paste-target').evaluate(t=>t.remove());assert.equal(result,expected);return result;
@@ -27,7 +27,7 @@ async function shot(name){assert.ok(await page.evaluate(()=>document.documentEle
 async function check(){
   if(mode==='attachment'){
     const path='/browse/org.special/Mod.Name/1.0/';
-    await goto(path);assert.equal((await page.reload()).status(),200);assert.match(await text('aside'),/仅附件/);
+    await goto(path);assert.equal((await page.reload()).status(),200);assert.match(await text('aside'),/Attachments only/);
     for(const lang of ['g','m']){await page.locator('#'+lang).click();assert.doesNotMatch(await text('#code'),/implementation|<dependency>/);assert.match(await text('#code'),/\/maven\//);}
     assert.equal(await page.locator('.file a').getAttribute('href'),'/maven/org/special/Mod.Name/1.0/Mod.Name-1.0-sources.jar');return;
   }
@@ -36,12 +36,12 @@ async function check(){
   const row='.coords[data-coordinate="org.example:demo:2.0"]';
   await page.locator(`${row} .chip`).first().click();assert.equal(page.url(),site+group);assert.equal(await visible(),2);await page.goBack();
   await page.locator(`${row} .artifact`).click();assert.equal(page.url(),site+project);assert.deepEqual(await page.locator('.release strong').allTextContents(),['1.0','2.0']);
-  assert.match(await text('aside'),/固定版本.*1\.0/);await shot('desktop-project');await page.goBack();
+  assert.match(await text('aside'),/Selected version.*1\.0/);await shot('desktop-project');await page.goBack();
   const bb=await page.locator(row).boundingBox(), x=bb.x+bb.width-5, y=bb.y+bb.height/2;
   const target=await page.evaluate(([x,y])=>document.elementFromPoint(x,y)?.outerHTML,[x,y]);
   console.log('Row blank-space hit:',target);await Promise.all([page.waitForURL(site+project,{timeout:5000}),page.mouse.click(x,y)]);
   await page.locator(`.release[href="${version('2.0')}"]`).click();assert.equal(page.url(),site+version('2.0'));await page.goBack();await goto('/');
-  await page.locator(`${row} .chip`).last().click();assert.equal(page.url(),site+version('2.0'));assert.equal((await page.reload()).status(),200);assert.deepEqual(await page.locator('.crumb a,.crumb span').allTextContents(),['构件目录','org.example','demo','2.0']);
+  await page.locator(`${row} .chip`).last().click();assert.equal(page.url(),site+version('2.0'));assert.equal((await page.reload()).status(),200);assert.deepEqual(await page.locator('.crumb a,.crumb span').allTextContents(),['Artifact catalog','org.example','demo','2.0']);
   assert.equal(await page.locator('#g').getAttribute('aria-pressed'),'true');await shot('desktop-version');
   const clips={};for(const k of ['g','m']){await page.locator('#'+k).click();clips[k]=await paste('#copy','#msg','#code');}writeFileSync(join(evidence,'clipboard.json'),JSON.stringify(clips,null,2));
   await goto(version('1.0'));
@@ -59,8 +59,8 @@ async function check(){
   const cdp=await ctx.newCDPSession(page),{targetInfo}=await cdp.send('Target.getTargetInfo');
   await cdp.send('Browser.setPermission',{permission:{name:'clipboard-write',allowWithoutSanitization:false},setting:'denied',origin:site,browserContextId:targetInfo.browserContextId});
   await cdp.send('Browser.setPermission',{permission:{name:'clipboard-write',allowWithoutSanitization:true},setting:'denied',origin:site,browserContextId:targetInfo.browserContextId});
-  await page.locator('#copy').click();await page.waitForFunction(()=>document.querySelector('#msg').textContent.includes('手动'));assert.equal(await page.evaluate(()=>getSelection().toString()),await page.locator('#code').textContent());
-  await page.locator('.reveal').first().click();await page.locator('.copy-sum').first().click();await page.waitForFunction(()=>document.querySelector('.values [role=status]').textContent.includes('手动'));assert.equal(await page.evaluate(()=>getSelection().toString()),await page.locator('.sum code').first().textContent());
+  await page.locator('#copy').click();await page.waitForFunction(()=>document.querySelector('#msg').textContent.includes('manually'));assert.equal(await page.evaluate(()=>getSelection().toString()),await page.locator('#code').textContent());
+  await page.locator('.reveal').first().click();await page.locator('.copy-sum').first().click();await page.waitForFunction(()=>document.querySelector('.values [role=status]').textContent.includes('manually'));assert.equal(await page.evaluate(()=>getSelection().toString()),await page.locator('.sum code').first().textContent());
   const jarRequests=()=>requests.filter(([,url])=>new URL(url).pathname.endsWith('.jar'));assert.equal(jarRequests().length,0,'implicit JAR request');
   await Promise.all([page.waitForEvent('download'),page.locator('.file a[href$=".jar"]').first().click()]);assert.ok(jarRequests().length>=1);
   await page.setViewportSize({width:1280,height:800});for(const n of ['index','project','version']){await page.goto(pathToFileURL(resolve('docs/plans/public-browse/design',n+'.html')).href);await shot('baseline-'+n);}
