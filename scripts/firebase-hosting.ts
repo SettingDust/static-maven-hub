@@ -165,7 +165,7 @@ export async function generateHosting(manifestPath: string, output: string, send
   const staging=mkdtempSync(join(dirname(dir),'.hub-build-'));
   try {
     const pub=join(staging,'public'); mkdirSync(pub);
-    writeFileSync(join(pub,'404.html'),'<!doctype html><title>404</title>Not found\n');
+    writeFileSync(join(pub,'404.html'),'<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>404 · Static Maven Hub</title><main><h1>404 · 未找到资源</h1><a href="/">浏览 Maven 目录</a></main></html>\n');
     const facts=new Map<string,Facts>();
     for (const entry of files) facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));
     for (const [path,bytes] of project?.indexes??[]) {
