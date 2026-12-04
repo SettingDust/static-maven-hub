@@ -41,6 +41,9 @@ jobs:
             fi
             reason=UNCLASSIFIED
             if [[ "$code" != 000 ]]; then reason=$(jq -r '[.error.details[]?.reason,.error.errors[]?.reason,.error.status]|map(select(.=="IAM_PERMISSION_DENIED" or .=="SERVICE_DISABLED" or .=="PERMISSION_DENIED" or .=="ACCESS_TOKEN_SCOPE_INSUFFICIENT" or .=="forbidden" or .=="accessNotConfigured"))|first // "UNCLASSIFIED"' "$out" 2>/dev/null) || reason=UNCLASSIFIED; fi
+            if [[ "$code" == 403 ]]; then
+              jq -r --arg label "$label" '.error.details[]? | select(."@type"=="type.googleapis.com/google.rpc.ErrorInfo") | .metadata | objects | to_entries[] | select(.value|type=="string") | select((.key=="service" and (.value|test("^[a-z0-9.-]{1,80}\\.googleapis\\.com$"))) or (.key=="consumer" and (.value|test("^projects/[a-z0-9-]{1,63}$"))) or (.key=="permission" and (.value|test("^[a-zA-Z0-9.]{1,96}$")))) | "diagnostic=\($label) \(.key)=\(.value)"' "$out" 2>/dev/null || :
+            fi
             echo "gate=$label FAIL HTTP=$code reason=${reason:-UNCLASSIFIED}"; failed=1; return 1
           }
           for perm in firebase.projects.get firebasehosting.sites.get firebasehosting.sites.update; do
@@ -61,7 +64,7 @@ jobs:
           done
           exit "$failed"
   scratch-ref:
-    if: github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/actions-preflight-trial' && github.run_attempt == 1
+    if: ${{ false }} # Already verified; this diagnostic performs Google reads only.
     permissions:
       contents: write
     runs-on: ubuntu-24.04
