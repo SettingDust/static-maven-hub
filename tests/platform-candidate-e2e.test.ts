@@ -8,7 +8,7 @@ import {join,resolve} from 'node:path';
 import {attachment,author,base,cf,cfApi,cfFiles,cfJar,description,ga,hash,jars,mr,mrApi,mrVersions,name,pom,primary,recoveredAttachment,upstreams,type Settings} from './fixtures/platform-candidate/upstreams';
 
 const site='demo-platform-fixture', preload=resolve(import.meta.dir,'fixtures/platform-candidate/preload.ts');
-const manifests={mr:[mr],cf:[cf],mixed:[mr,author],dual:[mr,cf]};
+const manifests={mr:[mr],cf:[cf],mixed:[mr,author],dual:[mr,cf],author:[author]};
 type Kind=keyof typeof manifests;
 let tmp:string, repo:string, head:string;
 const fakeKey=randomUUID(), env={...process.env,GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:process.platform==='win32'?'NUL':'/dev/null',GIT_AUTHOR_DATE:'2026-01-01T00:00:00Z',GIT_COMMITTER_DATE:'2026-01-01T00:00:00Z'};
@@ -120,6 +120,21 @@ test('mixed registration: author descriptors remain original, eligible author fi
   const p=await unpack(run('mixed',{}));await routes(p,{'.jar':primary,'-debug-symbols.jar':attachment});expect(await p.text('.pom')).toBe(pom);
   const recovered=await unpack(run('mixed',{authorMain:true}));await routes(recovered,{'.jar':author.root+base+'.jar','-debug-symbols.jar':attachment});expect(await recovered.text('.pom')).toBe(pom);
   const missing=await unpack(run('mixed',{noPom:true}));expect(await missing.text('.pom')).toBeUndefined();await routes(missing,{'.jar':primary,'-debug-symbols.jar':attachment});
+},180_000);
+test('removing all platform registrations validates the active release but drops its choices',async()=>{
+  const prev=run('mr',{}), p=await unpack(prev);
+  const previousSelections=readFileSync(join(prev.out,'selections.json'));
+  expect(Object.keys(JSON.parse(previousSelections.toString()).choices).length).toBeGreaterThan(0);
+  const activation=join(prev.state,site+'.activation.json');
+  writeFileSync(activation,JSON.stringify({version:1,site,release:'release-a',archiveSha256:p.tarHash,selectionsSha256:hash('sha256',previousSelections)}));
+  const next=run('author',{authorMain:true},prev);await unpack(next);
+  expect(JSON.parse(readFileSync(join(next.out,'selections.json'),'utf8')).choices).toEqual({});
+  const old=join(tmp,'legacy-author-candidate');
+  const legacy=next.cli(manifest('author'),old);assert.equal(legacy.code,0,legacy.output);
+  expect(JSON.parse(readFileSync(join(old,'candidate.json'),'utf8')).version).toBe(1);
+  const invalid=join(tmp,'invalid-active');
+  const stale=next.cli(manifest('author'),invalid,'--site',site,'--state-root',prev.state,'--active','wrong-release','--previous',prev.out);
+  expect(stale.code).not.toBe(0);expect(existsSync(invalid)).toBe(false);
 },180_000);
 test('digest disagreement, unread CF page and temporary author failure cannot deliver a partial package',()=>{
   for(const [kind,s,hit,method] of [['mr',{badHash:true},primary,'GET'],['cf',{cfNextFailure:true},cfApi+'/files?index=1&pageSize=50','GET'],['mixed',{authorStatus:503},author.root+base+'.jar','HEAD'],['mixed',{authorStatus:429},author.root+base+'.jar','HEAD']] as const){

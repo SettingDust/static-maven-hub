@@ -1,5 +1,7 @@
 # main 推送自动发布
 
+本文记录移交前的本机发布流程。迁往 GitHub Actions 时使用[接管清单](actions-handoff.md)；切换后不要同时启动本机轮询。
+
 目标为 `SettingDust/static-maven-hub` 的 Firebase Hosting **live** 站点 `static-maven-hub`。只有推到 **main** 才进入生产验证；Pages CMS 写到其他分支不会发布。正常推送涉及项目登记、`scripts/`、根目录包定义或 Bun 锁文件、生产验证工作流时触发；PR、其他分支和纯文档改动不触发。原候选工作流仍独立运行。
 
 ## 发布路径

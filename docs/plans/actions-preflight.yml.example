@@ -1,0 +1,78 @@
+# Install on actions-preflight-trial as .github/workflows/actions-preflight.yml only.
+name: Hosting handoff preflight
+on:
+  push:
+    branches: [actions-preflight-trial]
+    paths: [.github/workflows/actions-preflight.yml]
+permissions: {}
+jobs:
+  project-read:
+    if: github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/actions-preflight-trial' && !github.event.deleted && !github.event.forced && github.run_attempt == 1
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check existing service account without changing the project
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
+        run: |
+          set -euo pipefail
+          set +x
+          umask 077
+          export CLOUDSDK_CONFIG="$(mktemp -d)"
+          trap 'rm -rf -- "$CLOUDSDK_CONFIG"' EXIT
+          jq -e '.type=="service_account" and .project_id=="static-maven-hub" and .token_uri=="https://oauth2.googleapis.com/token" and (.universe_domain // "googleapis.com")=="googleapis.com" and (.client_email|endswith("@static-maven-hub.iam.gserviceaccount.com"))' <<<"$SERVICE_ACCOUNT" >/dev/null
+          printf '%s' "$SERVICE_ACCOUNT" > "$CLOUDSDK_CONFIG/key.json"
+          gcloud auth activate-service-account --key-file="$CLOUDSDK_CONFIG/key.json" --quiet >/dev/null
+          rm -- "$CLOUDSDK_CONFIG/key.json"
+          unset SERVICE_ACCOUNT
+          token=$(gcloud auth print-access-token)
+          echo "::add-mask::$token"
+          auth=(-H "Authorization: Bearer $token")
+          get() { curl --fail --silent --show-error --max-time 30 "${auth[@]}" "$1"; }
+          p=static-maven-hub
+          perms='["firebase.projects.get","firebasehosting.sites.get","firebasehosting.sites.update"]'
+          curl --fail --silent --show-error --max-time 30 "${auth[@]}" -H 'Content-Type: application/json' --data "{\"permissions\":$perms}" "https://cloudresourcemanager.googleapis.com/v1/projects/$p:testIamPermissions" | jq -e --argjson wanted "$perms" '(.permissions|sort)==($wanted|sort)' >/dev/null
+          get "https://firebasehosting.googleapis.com/v1beta1/sites/$p/channels/live" | jq -er 'select(.name|endswith("sites/static-maven-hub/channels/live"))|.release|select(.name|test("sites/static-maven-hub/(channels/live/)?releases/[A-Za-z0-9._-]+$"))|select(.version.name|test("sites/static-maven-hub/versions/[A-Za-z0-9._-]+$"))|[.name,.version.name]|@tsv'
+  scratch-ref:
+    needs: project-read
+    if: github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/actions-preflight-trial' && github.run_attempt == 1
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Exercise conditional writes only on this run's scratch ref
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          set +x
+          [[ "$GITHUB_RUN_ID" =~ ^[0-9]+$ ]]
+          ref="refs/heads/actions-preflight-scratch-$GITHUB_RUN_ID"
+          url=https://github.com/SettingDust/static-maven-hub.git
+          basic=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$basic"
+          unset GH_TOKEN
+          gitx() { git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $basic" -c http.followRedirects=false "$@"; }
+          git init -q "$RUNNER_TEMP/scratch"; cd "$RUNNER_TEMP/scratch"
+          git config user.name 'Hosting preflight'; git config user.email 'preflight@invalid.example'
+          tree=$(git mktree </dev/null)
+          a=$(git commit-tree "$tree" -m "Preflight $GITHUB_RUN_ID")
+          b=$(git commit-tree "$tree" -p "$a" -m "Preflight update $GITHUB_RUN_ID")
+          tip() { gitx ls-remote --refs "$url" "$ref" | cut -f1; }
+          before=$(tip); test -z "$before"
+          cleanup() {
+            rc=$?; trap - EXIT; set -e; current=$(tip)
+            if [[ "$current" == "$a" || "$current" == "$b" ]]; then
+              gitx push --force-with-lease="$ref:$current" "$url" ":$ref"
+            fi
+            final=$(tip); [[ -z "$final" ]] || { echo "Scratch ref requires manual inspection: $ref" >&2; exit 1; }
+            exit "$rc"
+          }
+          trap cleanup EXIT
+          gitx push --force-with-lease="$ref:" "$url" "$a:$ref"
+          test "$(tip)" = "$a"
+          gitx push --force-with-lease="$ref:$a" "$url" "$b:$ref"
+          test "$(tip)" = "$b"
+          echo "Scratch create and conditional update verified: $ref"
+

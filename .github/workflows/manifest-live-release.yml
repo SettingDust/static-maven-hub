@@ -1,0 +1,159 @@
+name: Publish validated Hosting candidate
+
+on:
+  workflow_call:
+    secrets:
+      FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB:
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  TRUSTED_DRIVER_SHA256: 'a693f2331d1a8307af9ac0b54874cf99950ef925c9c49d63f2c52c2f97856ea4'
+
+jobs:
+  reconcile:
+    if: >-
+      github.repository == 'SettingDust/static-maven-hub' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && !github.event.deleted && !github.event.created && !github.event.forced
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      history: ${{ steps.resolve.outputs.history }}
+    steps:
+      - &source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          fetch-depth: 0
+      - &history
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: hosting-history
+          path: history
+          fetch-depth: 0
+      - &driver
+        name: Verify the reviewed publisher driver
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -f history/trusted/actions-live.py && test ! -L history/trusted/actions-live.py
+          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" history/trusted/actions-live.py | sha256sum --strict -c -
+      - &tools
+        name: Prepare trusted publisher environment
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests
+          git -C history config user.name 'github-actions[bot]'
+          git -C history config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+      - name: Reconcile remote release with durable history
+        id: resolve
+        shell: bash
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
+        run: |
+          set -euo pipefail
+          umask 077
+          GOOGLE_APPLICATION_CREDENTIALS=$(mktemp "$RUNNER_TEMP/firebase.XXXXXXXX")
+          export GOOGLE_APPLICATION_CREDENTIALS
+          trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset SERVICE_ACCOUNT
+          /usr/bin/python3 -I -B history/trusted/actions-live.py reconcile history source
+          echo "history=$(git -C history rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: reconcile
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    outputs:
+      artifact: ${{ steps.upload.outputs.artifact-id }}
+      base: ${{ steps.prepare.outputs.base }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.reconcile.outputs.history }}
+          path: history
+          fetch-depth: 0
+          persist-credentials: false
+      - *driver
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: 1.4.2
+          no-cache: true
+      - name: Restore and verify active candidate
+        shell: bash
+        id: prepare
+        run: |
+          set -euo pipefail
+          base=$(/usr/bin/python3 -I -B history/trusted/actions-live.py prepare history "$RUNNER_TEMP/basis")
+          [[ "$base" =~ ^[A-Za-z0-9._-]{1,128}$ ]]
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+      - name: Build and verify deployable bytes
+        working-directory: source
+        shell: bash
+        env:
+          RELEASE: ${{ steps.prepare.outputs.base }}
+        run: |
+          set -euo pipefail
+          bun run scripts/candidate.ts mappings/projects.json "$RUNNER_TEMP/candidate" \
+            --site static-maven-hub --state-root "$RUNNER_TEMP/basis/state" \
+            --active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous"
+          bun run scripts/candidate.ts verify "$RUNNER_TEMP/candidate"
+          test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        id: upload
+        with:
+          name: hosting-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/candidate/
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  deploy:
+    needs: [reconcile, build]
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *source
+      - *history
+      - *driver
+      - *tools
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact }}
+          path: ${{ runner.temp }}/candidate
+          merge-multiple: true
+      - name: Publish the verified archive and verify live
+        shell: bash
+        env:
+          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
+          EXPECTED_BASE_RELEASE: ${{ needs.build.outputs.base }}
+          EXPECTED_HISTORY_SHA: ${{ needs.reconcile.outputs.history }}
+        run: |
+          set -euo pipefail
+          test "$(git -C history rev-parse HEAD)" = "$EXPECTED_HISTORY_SHA"
+          umask 077
+          GOOGLE_APPLICATION_CREDENTIALS=$(mktemp "$RUNNER_TEMP/firebase.XXXXXXXX")
+          export GOOGLE_APPLICATION_CREDENTIALS
+          trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
+          printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
+          unset SERVICE_ACCOUNT
+          /usr/bin/python3 -I -B history/trusted/actions-live.py deploy history "$RUNNER_TEMP/candidate" source
+
