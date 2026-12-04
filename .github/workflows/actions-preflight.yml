@@ -1,5 +1,6 @@
 # Install on actions-preflight-trial as .github/workflows/actions-preflight.yml only.
 name: Hosting handoff preflight
+# Run the reviewed checks on an ordinary push to the existing trial branch.
 on:
   push:
     branches: [actions-preflight-trial]
