@@ -3,6 +3,9 @@ name: Manifest live
 on:
   push:
     branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '17 3 * * *'
 
 permissions:
   contents: read
@@ -11,9 +14,9 @@ jobs:
   validate:
     name: Validate manifest
     if: >-
-      github.repository == 'SettingDust/static-maven-hub' && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' &&
-      !github.event.deleted && !github.event.created && !github.event.forced
+      github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+      (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -24,7 +27,7 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Confirm the push changed deployment inputs
+      - name: Check deployment inputs for a push or rescan registrations
         id: change
         shell: bash
         env:
@@ -32,17 +35,23 @@ jobs:
         run: |
           set -euo pipefail
           manifest=mappings/projects.json
-          [[ "$BEFORE" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
-          if git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- \
-            "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' \
-            .github/workflows/manifest-live.yml .github/workflows/manifest-live-release.yml; then
-            echo 'eligible=false' >> "$GITHUB_OUTPUT"
-            exit 0
-          else
-            status=$?
-            [[ "$status" == 1 ]] || exit "$status"
-          fi
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
+              git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
+              if git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- \
+                "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' \
+                .github/workflows/manifest-live.yml .github/workflows/manifest-live-release.yml; then
+                echo 'eligible=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                status=$?
+                [[ "$status" == 1 ]] || exit "$status"
+              fi ;;
+            workflow_dispatch|schedule) ;;
+            *) exit 1 ;;
+          esac
           [[ -f "$manifest" && ! -L "$manifest" ]]
           jq -e '.version == 2 and (.projects | type == "array")' "$manifest" > /dev/null
           echo 'eligible=true' >> "$GITHUB_OUTPUT"
@@ -53,10 +62,13 @@ jobs:
           no-cache: true
       - name: Run controlled tests
         if: steps.change.outputs.eligible == 'true'
-        run: bun test tests/manifest-live.test.ts tests/bootstrap-hosting-history.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
+        run: bun test tests/manifest-live.test.ts tests/request-sync.test.ts tests/bootstrap-hosting-history.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
       - name: Exercise publisher recovery offline
         if: steps.change.outputs.eligible == 'true'
         run: python3 -IB tests/actions-live.py
+      - name: Exercise upstream refresh offline
+        if: steps.change.outputs.eligible == 'true'
+        run: python3 -IB tests/refresh-integration.py
 
   release:
     needs: validate

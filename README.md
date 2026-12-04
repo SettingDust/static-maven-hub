@@ -6,6 +6,30 @@
 
 只有平台来源时，自行指定命名空间和 artifactId。例如可将 CurseForge 项目映射到 `mods.community:example-mod`，不要求使用 `cf` 前缀。
 
+## 通知 Hub 刷新
+
+同步工作流启用后，维护者可在 **Actions → Manifest live → Run workflow** 选择 `main`；定时任务每天 03:17 UTC（北京时间 11:17）请求同一刷新。GitHub 的调度可能延迟。上游仓库也可在可信的制品发布任务成功后添加以下步骤：
+
+```yaml
+- name: Create a short-lived Hub token
+  id: hub-token
+  uses: actions/create-github-app-token@v2
+  with:
+    app-id: ${{ vars.HUB_APP_ID }}
+    private-key: ${{ secrets.HUB_APP_PRIVATE_KEY }}
+    owner: SettingDust
+    repositories: static-maven-hub
+    permission-actions: write
+
+- name: Notify Static Maven Hub
+  uses: SettingDust/static-maven-hub/request-sync@<reviewed-hub-commit-sha>
+  with:
+    token: ${{ steps.hub-token.outputs.token }}
+```
+
+将引用替换为包含该 Action 的已审查提交 SHA。`hub-token` 是调用方在可信发布任务中签发短期 GitHub App 安装令牌的步骤；令牌仅限 Hub 仓库，需 `Actions: write`。该权限并不限定到单个工作流，不要交给来自 fork 的 PR 作业。上游自身的 `GITHUB_TOKEN` 不具备跨仓权限。通知成功只表示 GitHub 已受理；是否发布请看 Hub 工作流结果。Action 不注册新项目，也不接收下载地址或 Firebase 凭据。保留了原有 `main` 登记变更的推送发布入口。
+
+
 ## 本地运行（Bun）
 
 在 PowerShell 中设置仅本次会话使用的配置，然后启动：

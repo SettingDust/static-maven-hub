@@ -105,9 +105,16 @@ class Package:
             require(set(route) == {'regex', 'destination', 'type'} and route['type'] in (302, 307) and urlsplit(route['destination']).scheme == 'https', 'Invalid redirect')
             pattern = route['regex']
             plain = re.sub(r'\\([.\-+])', r'\1', pattern[1:-1])
-            require(pattern.startswith('^/maven/') and pattern.endswith('$') and re.fullmatch(r'/maven/[a-zA-Z0-9._+/~-]+\.jar', plain) and re.fullmatch(pattern, plain) and plain not in self.routes, 'Invalid JAR redirect')
+            exact = '^' + plain.replace('.', r'\.').replace('+', r'\+') + '$'
+            require(pattern.replace(r'\-', '-') == exact and re.fullmatch(r'/maven/[a-zA-Z0-9._+/~-]+\.jar', plain) and plain not in self.routes, 'Invalid JAR redirect')
             self.routes[plain] = route
             self.config['redirects'].append({'regex': pattern, 'location': route['destination'], 'statusCode': route['type']})
+        # Compare what Hosting serves and what the next build will use. Receipt
+        # fields, tar headers, JSON key order and emulator config do not deploy.
+        parts = {'files': {r['path']: r['sha256'] for r in m['files'] if r['path'] != 'firebase.json'},
+                 'headers': self.config['headers'], 'choices': self.selected,
+                 'redirects': {path: [r['destination'], r['type']] for path, r in self.routes.items()}}
+        self.content = digest(json.dumps(parts, sort_keys=True, separators=(',', ':')).encode())
 
 
 def from_record(history, record):
@@ -280,6 +287,27 @@ def reconcile(history, cloud):
     return s
 
 
+def withdrawn_records(history):
+    # A normal activation matches the previous finalized intent. A separately
+    # recorded rollback withdraws its predecessor, not all builds of that SHA.
+    require(git(history, 'rev-parse', '--is-shallow-repository').strip() == b'false', 'Full history required')
+    prev, versions, removed = None, set(), {}
+    for rev in git(history, 'log', '--first-parent', '--reverse', '--format=%H', '--', 'state.json').decode().splitlines():
+        row = checked_json(git(history, 'show', rev + ':state.json'))
+        active = row['active']
+        if prev:
+            old, intent = prev['active'], prev['pending']
+            confirmed = intent and (intent['object'], intent['version']) == (active['object'], active['version'])
+            if old['object'] != active['object'] and (not confirmed or active['version'] in versions):
+                removed[old['object']] = old
+            # The live receipt may not have been written before a rollback.
+            if intent and not row['pending'] and intent['version'] and not confirmed:
+                removed[intent['object']] = intent
+        versions.add(active['version'])
+        prev = row
+    return removed.values()
+
+
 def deploy(history, package, source, cloud):
     expected = os.environ['GITHUB_SHA']
     fresh(source, expected)
@@ -292,13 +320,14 @@ def deploy(history, package, source, cloud):
     require(package.meta['input'] == dict(path=INPUT, size=len(data), sha256=digest(data)) and package.meta['tools']['packager']['sha256'] == digest(git(source, 'show', expected + ':scripts/candidate.ts')), 'Provenance mismatch')
     projects = checked_json(data)['projects']
     require(isinstance(projects, list), 'Missing registration list')
-    if projects and not package.routes and from_record(history, active).routes:
+    previous = from_record(history, active)
+    if projects and not package.routes and previous.routes:
         raise ValueError('All prior JAR routes disappeared while registrations remain; independent review required')
-    if active['sha'] == expected:
+    if previous.content == package.content:
+        print('No change in Hosting content or source selections; skipping deployment.')
         return
-    for rev in git(history, 'log', '--format=%H', '--', 'state.json').decode().splitlines():
-        row = checked_json(git(history, 'show', rev + ':state.json'))
-        require(row['active']['sha'] != expected, 'Previously activated SHA cannot be revived after rollback')
+    for record in withdrawn_records(history):
+        require(from_record(history, record).content != package.content, 'Rolled-back content cannot be revived')
     cloud.permissions()
     p = dict(package.identity, version=None, marker='hub:' + uuid.uuid4().hex + ':' + package.identity['archive'], before=active, started=datetime.now(timezone.utc).timestamp())
     s['pending'] = p

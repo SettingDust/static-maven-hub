@@ -10,13 +10,14 @@ permissions:
   contents: read
 
 env:
-  TRUSTED_DRIVER_SHA256: 'a693f2331d1a8307af9ac0b54874cf99950ef925c9c49d63f2c52c2f97856ea4'
+  TRUSTED_DRIVER_SHA256: 'bfeeb1df4335e1b7b68627847ded5caa56203db0407f38ed6c93741e75931170'
 
 jobs:
   reconcile:
     if: >-
-      github.repository == 'SettingDust/static-maven-hub' && github.event_name == 'push' &&
-      github.ref == 'refs/heads/main' && !github.event.deleted && !github.event.created && !github.event.forced
+      github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
+      (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))
     permissions:
       contents: write
     runs-on: ubuntu-24.04
@@ -41,8 +42,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -f history/trusted/actions-live.py && test ! -L history/trusted/actions-live.py
-          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" history/trusted/actions-live.py | sha256sum --strict -c -
+          driver="history/trusted/actions-live-$TRUSTED_DRIVER_SHA256.py"
+          test -f "$driver" && test ! -L "$driver"
+          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" "$driver" | sha256sum --strict -c -
+          echo "TRUSTED_DRIVER=$driver" >> "$GITHUB_ENV"
       - &tools
         name: Prepare trusted publisher environment
         shell: bash
@@ -65,7 +68,7 @@ jobs:
           trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
           printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
           unset SERVICE_ACCOUNT
-          /usr/bin/python3 -I -B history/trusted/actions-live.py reconcile history source
+          /usr/bin/python3 -I -B "$TRUSTED_DRIVER" reconcile history source
           echo "history=$(git -C history rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   build:
@@ -100,7 +103,7 @@ jobs:
         id: prepare
         run: |
           set -euo pipefail
-          base=$(/usr/bin/python3 -I -B history/trusted/actions-live.py prepare history "$RUNNER_TEMP/basis")
+          base=$(/usr/bin/python3 -I -B "$TRUSTED_DRIVER" prepare history "$RUNNER_TEMP/basis")
           [[ "$base" =~ ^[A-Za-z0-9._-]{1,128}$ ]]
           echo "base=$base" >> "$GITHUB_OUTPUT"
       - name: Build and verify deployable bytes
@@ -155,5 +158,5 @@ jobs:
           trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
           printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
           unset SERVICE_ACCOUNT
-          /usr/bin/python3 -I -B history/trusted/actions-live.py deploy history "$RUNNER_TEMP/candidate" source
+          /usr/bin/python3 -I -B "$TRUSTED_DRIVER" deploy history "$RUNNER_TEMP/candidate" source
 
