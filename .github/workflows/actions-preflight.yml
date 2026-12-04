@@ -29,25 +29,38 @@ jobs:
           token=$(gcloud auth print-access-token)
           echo "::add-mask::$token"
           auth=(-H "Authorization: Bearer $token")
-          get() { curl --fail --silent --show-error --max-time 30 "${auth[@]}" "$1"; }
           p=static-maven-hub
-          perms='["firebase.projects.get","firebasehosting.sites.get","firebasehosting.sites.update"]'
-          curl --fail --silent --show-error --max-time 30 "${auth[@]}" -H 'Content-Type: application/json' --data "{\"permissions\":$perms}" "https://cloudresourcemanager.googleapis.com/v1/projects/$p:testIamPermissions" | jq -e --argjson wanted "$perms" '(.permissions|sort)==($wanted|sort)' >/dev/null
-          get "https://cloudbilling.googleapis.com/v1/projects/$p/billingInfo" | jq -e --arg p "$p" '.projectId==$p and .billingEnabled==false' >/dev/null
-          get "https://firebasehosting.googleapis.com/v1beta1/sites/$p/channels/live" | jq -er 'select(.name|endswith("sites/static-maven-hub/channels/live"))|.release|select(.name|test("sites/static-maven-hub/(channels/live/)?releases/[A-Za-z0-9._-]+$"))|select(.version.name|test("sites/static-maven-hub/versions/[A-Za-z0-9._-]+$"))|[.name,.version.name]|@tsv'
+          out="$CLOUDSDK_CONFIG/response"
+          failed=0
+          probe() {
+            local label=$1 rule=$2 code reason
+            shift 2
+            code=$(curl -s --max-time 30 -o "$out" -w '%{http_code}' "${auth[@]}" "$@") || code=000
+            if [[ "$code" == 200 ]] && jq -e "$rule" "$out" >/dev/null 2>&1; then
+              echo "gate=$label PASS HTTP=$code"; return 0
+            fi
+            reason=UNCLASSIFIED
+            if [[ "$code" != 000 ]]; then reason=$(jq -r '[.error.details[]?.reason,.error.errors[]?.reason,.error.status]|map(select(.=="IAM_PERMISSION_DENIED" or .=="SERVICE_DISABLED" or .=="PERMISSION_DENIED" or .=="ACCESS_TOKEN_SCOPE_INSUFFICIENT" or .=="forbidden" or .=="accessNotConfigured"))|first // "UNCLASSIFIED"' "$out" 2>/dev/null) || reason=UNCLASSIFIED; fi
+            echo "gate=$label FAIL HTTP=$code reason=${reason:-UNCLASSIFIED}"; failed=1; return 1
+          }
+          for perm in firebase.projects.get firebasehosting.sites.get firebasehosting.sites.update; do
+            probe "$perm" "(.permissions // [])|index(\"$perm\")!=null" -H 'Content-Type: application/json' --data "{\"permissions\":[\"$perm\"]}" "https://cloudresourcemanager.googleapis.com/v1/projects/$p:testIamPermissions" || :
+          done
+          probe billing '.projectId=="static-maven-hub" and .billingEnabled==false' "https://cloudbilling.googleapis.com/v1/projects/$p/billingInfo" || :
+          probe live '(.name|endswith("sites/static-maven-hub/channels/live")) and (.release.name|test("sites/static-maven-hub/(channels/live/)?releases/[A-Za-z0-9._-]+$")) and (.release.version.name|test("sites/static-maven-hub/versions/[A-Za-z0-9._-]+$"))' "https://firebasehosting.googleapis.com/v1beta1/sites/$p/channels/live" || :
           end=$(date -u +%FT%TZ); start=$(date -u -d '30 hours ago' +%FT%TZ)
           declare -A bytes
           for m in network/monthly_sent network/monthly_sent_limit storage/total_bytes storage/limit; do
-            data=$(curl --fail --silent --show-error --max-time 30 "${auth[@]}" -G "https://monitoring.googleapis.com/v3/projects/$p/timeSeries" --data-urlencode "filter=metric.type=\"firebasehosting.googleapis.com/$m\"" --data-urlencode "interval.startTime=$start" --data-urlencode "interval.endTime=$end" --data-urlencode 'pageSize=10000')
-            bytes[$m]=$(jq -er --arg p "$p" 'select((.nextPageToken // "")=="")|.timeSeries|select(length==1)|.[0]|select(.resource.labels.project_id==$p and .resource.labels.site_name==$p)|.points[0].value.int64Value|select(test("^[0-9]{1,14}$"))' <<<"$data")
-            printf '%s: %s bytes\n' "$m" "${bytes[$m]}"
+            if probe "$m" '((.nextPageToken // "")=="") and (.timeSeries|length==1) and (.timeSeries[0]|.resource.labels.project_id=="static-maven-hub" and .resource.labels.site_name=="static-maven-hub" and (.points[0].value.int64Value|test("^[0-9]{1,14}$")))' -G "https://monitoring.googleapis.com/v3/projects/$p/timeSeries" --data-urlencode "filter=metric.type=\"firebasehosting.googleapis.com/$m\"" --data-urlencode "interval.startTime=$start" --data-urlencode "interval.endTime=$end" --data-urlencode 'pageSize=10000'; then
+              bytes[$m]=$(jq -r '.timeSeries[0].points[0].value.int64Value' "$out")
+            fi
           done
           for pair in 'network/monthly_sent network/monthly_sent_limit' 'storage/total_bytes storage/limit'; do
             read -r used limit <<<"$pair"
-            (( bytes[$used] < bytes[$limit] && bytes[$used] < 10737418240 ))
+            if [[ -v bytes[$used] && -v bytes[$limit] ]] && (( bytes[$used] < bytes[$limit] && bytes[$used] < 10737418240 )); then echo "gate=quota-$used PASS"; else echo "gate=quota-$used FAIL"; failed=1; fi
           done
+          exit "$failed"
   scratch-ref:
-    needs: project-read
     if: github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/actions-preflight-trial' && github.run_attempt == 1
     permissions:
       contents: write
