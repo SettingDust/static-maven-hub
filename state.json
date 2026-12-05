@@ -1,5 +1,5 @@
 {
-  "accepted": false,
+  "accepted": true,
   "active": {
     "archive": "53eb588e32599338ebb94efbe37a6522ea75cf0420a2fcd1664a57101bfd8358",
     "object": "fd05723cb346c014b2932713330acd8ed515e7ed3d8bfb82dfcdd2f8086814e3",
@@ -10,23 +10,7 @@
   },
   "freezeAt": 1796457978,
   "maxBytes": 536870912,
-  "pending": {
-    "archive": "53eb588e32599338ebb94efbe37a6522ea75cf0420a2fcd1664a57101bfd8358",
-    "before": {
-      "archive": "cb24efae25bdb6e321050c375d4e276ed45369e1a15060ef73398aa457ebb316",
-      "object": "2c8318a444b0fe5601bfbfc7880dd86fa326298b2a61804b5797351faf5933bf",
-      "release": "1796460546346000",
-      "selections": "8dd0b1cc2fad2773cbed45ed3b8c6269ea66c6ee6dc3b9828278aac44cc709f8",
-      "sha": "dd4d6478049a11301c46cebbcd9e2603f09ad8ae",
-      "version": "ed57546aad63cc88"
-    },
-    "marker": "hub:e0398c95385a4d9084641f97c6ab6ffe:53eb588e32599338ebb94efbe37a6522ea75cf0420a2fcd1664a57101bfd8358",
-    "object": "fd05723cb346c014b2932713330acd8ed515e7ed3d8bfb82dfcdd2f8086814e3",
-    "selections": "b203f2af1ba06b6156730784482af4b7053b8b3779f7e6ba0dc9a651359d0ad3",
-    "sha": "dd4d6478049a11301c46cebbcd9e2603f09ad8ae",
-    "started": 1796468976.003584,
-    "version": "c2f6551428abcb14"
-  },
+  "pending": null,
   "schema": 1,
   "site": "settingdust-maven"
 }
