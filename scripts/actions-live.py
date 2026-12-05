@@ -15,10 +15,11 @@ import uuid
 from urllib.parse import urlsplit
 from datetime import datetime, timezone
 
-SITE = 'static-maven-hub'
+PROJECT = 'static-maven-hub'
+SITE = 'settingdust-maven'
 API = 'https://firebasehosting.googleapis.com/v1beta1/'
 SITE_PATH = 'sites/' + SITE
-HISTORY = 'refs/heads/hosting-history'
+HISTORY = 'refs/heads/hosting-history-' + SITE
 FILES = ('candidate.json', 'hosting.tar', 'selections.json')
 INPUT = 'mappings/projects.json'
 PATHS = (INPUT, ':(top,glob)scripts/**', 'package.json', ':(top,glob)bun.lock*', 'bunfig.toml', '.env', ':(top,glob).env.*', '.github/workflows/manifest-live.yml', '.github/workflows/manifest-live-release.yml')
@@ -134,7 +135,12 @@ def state(history):
 
 def prepare(history, work):
     s = state(history)
-    require(not s['pending'] and s['accepted'] is True, 'Missing accepted baseline or pending deployment')
+    require(s['pending'] is None, 'Pending deployment; reconcile first')
+    if s['active'] is None:
+        require(s['accepted'] is False, 'Invalid empty history')
+        print('EMPTY')
+        return
+    require(s['accepted'] is True, 'Missing accepted baseline')
     active = s['active']
     pkg = from_record(history, active)
     work.mkdir(parents=True, exist_ok=True)
@@ -180,7 +186,7 @@ class Cloud:
         from google.auth.transport.requests import AuthorizedSession
         import requests
         key = checked_json(file(Path(os.environ['GOOGLE_APPLICATION_CREDENTIALS'])))
-        require(key['project_id'] == SITE and key['token_uri'] == 'https://oauth2.googleapis.com/token', 'Unexpected deploy identity')
+        require(key['project_id'] == PROJECT and key['token_uri'] == 'https://oauth2.googleapis.com/token', 'Unexpected deploy identity')
         self.session = AuthorizedSession(Credentials.from_service_account_info(key, scopes=['https://www.googleapis.com/auth/cloud-platform']))
         self.public = requests.Session()
 
@@ -190,8 +196,14 @@ class Cloud:
         return r
 
     def live(self):
-        channel = self.request('GET', API + SITE_PATH + '/channels/live').json()
-        rel = channel['release']
+        # The site releases collection is the live channel, newest first.
+        page = self.request('GET', API + SITE_PATH + '/releases', params={'pageSize': 1}).json()
+        releases = page.get('releases', [])
+        require(isinstance(releases, list), 'Invalid release list')
+        if not releases:
+            require(not page.get('nextPageToken'), 'Incomplete release list')
+            return None
+        rel = releases[0]
         def suffix(name, pattern):
             m = re.fullmatch(r'(?:projects/[^/]+/)?' + SITE_PATH + pattern + r'/([A-Za-z0-9._-]+)', name)
             require(m, 'Unexpected Hosting identity')
@@ -200,7 +212,7 @@ class Cloud:
 
     def permissions(self):
         needed = ['firebasehosting.sites.get', 'firebasehosting.sites.update']
-        proof = self.request('POST', 'https://cloudresourcemanager.googleapis.com/v1/projects/' + SITE + ':testIamPermissions', json={'permissions': needed}).json()
+        proof = self.request('POST', 'https://cloudresourcemanager.googleapis.com/v1/projects/' + PROJECT + ':testIamPermissions', json={'permissions': needed}).json()
         require(set(needed) <= set(proof.get('permissions', [])), 'Deploy identity lacks required project permissions')
 
     def upload(self, package, intent):
@@ -250,11 +262,11 @@ class Cloud:
                 path = name.removeprefix('public')
                 visit('GET', path, 200, body=pkg.files[name]); visit('HEAD', path, 200)
         if pkg.routes:
-            name = next((p for p in pkg.routes if p in old.routes), next(iter(pkg.routes)))
+            name = next((p for p in pkg.routes if old and p in old.routes), next(iter(pkg.routes)))
             route = pkg.routes[name]
             for method in ('GET', 'HEAD'):
                 visit(method, name, route['type'], route['destination'])
-        withdrawn = sorted(old.routes.keys() - pkg.routes.keys())
+        withdrawn = sorted(old.routes.keys() - pkg.routes.keys()) if old else []
         print('Withdrawn routes:', len(withdrawn) if withdrawn else 'not applicable; none in this release')
         visit('GET', '/maven/hub-smoke/not-registered/0/not-registered-0.jar', 404)
         for path in withdrawn:
@@ -262,6 +274,8 @@ class Cloud:
 
 
 def baseline(active, live):
+    if active is None or live is None:
+        return active is live
     return active['release'] == live['release'] and active['version'] == live['version']
 
 
@@ -270,12 +284,15 @@ def reconcile(history, cloud):
     p = s['pending']
     live = cloud.live()
     if not p:
-        require(s['accepted'] is True and baseline(s['active'], live), 'Live differs from accepted history; reconcile manually')
-        from_record(history, s['active'])
+        active = s['active']
+        require(s['accepted'] is (active is not None) and baseline(active, live), 'Live differs from accepted history; reconcile manually')
+        if active is not None:
+            from_record(history, active)
         return s
     require(p.get('version'), 'Upload intent unresolved; inspect Hosting version label before clearing; never retry automatically')
-    require(live['version'] == p['version'] and live['message'] == p['marker'] and live['type'] == 'DEPLOY' and live['release'] != p['before']['release'], 'Pending release not confirmed; inspect live and pending; do not retry activation')
-    package, old = from_record(history, p), from_record(history, p['before'])
+    require(live and live['version'] == p['version'] and live['message'] == p['marker'] and live['type'] == 'DEPLOY' and (p['before'] is None or live['release'] != p['before']['release']), 'Pending release not confirmed; inspect live and pending; do not retry activation')
+    package = from_record(history, p)
+    old = from_record(history, p['before']) if p['before'] is not None else None
     active = dict(package.identity, release=live['release'], version=live['version'])
     if s['active'] != active or s['accepted']:
         s.update(active=active, accepted=False)
@@ -294,7 +311,11 @@ def withdrawn_records(history):
     prev, versions, removed = None, set(), {}
     for rev in git(history, 'log', '--first-parent', '--reverse', '--format=%H', '--', 'state.json').decode().splitlines():
         row = checked_json(git(history, 'show', rev + ':state.json'))
+        require(row['site'] == SITE, 'Foreign history state')
         active = row['active']
+        if active is None:
+            require(not versions, 'Cannot reset accepted history to empty')
+            continue
         if prev:
             old, intent = prev['active'], prev['pending']
             confirmed = intent and (intent['object'], intent['version']) == (active['object'], active['version'])
@@ -314,16 +335,16 @@ def deploy(history, package, source, cloud):
     require(os.environ['EXPECTED_HISTORY_SHA'] == tip(history) == remote_tip(history), 'Build used a different history tip')
     s = reconcile(history, cloud)
     active = s['active']
-    require(active['release'] == os.environ['EXPECTED_BASE_RELEASE'], 'Build used a different active release')
+    require((active['release'] if active is not None else 'EMPTY') == os.environ['EXPECTED_BASE_RELEASE'], 'Build used a different active release')
     require(package.identity['sha'] == expected and package.meta['input']['path'] == INPUT, 'Unexpected candidate SHA/input')
     data = git(source, 'show', expected + ':' + INPUT)
     require(package.meta['input'] == dict(path=INPUT, size=len(data), sha256=digest(data)) and package.meta['tools']['packager']['sha256'] == digest(git(source, 'show', expected + ':scripts/candidate.ts')), 'Provenance mismatch')
     projects = checked_json(data)['projects']
     require(isinstance(projects, list), 'Missing registration list')
-    previous = from_record(history, active)
-    if projects and not package.routes and previous.routes:
+    previous = from_record(history, active) if active is not None else None
+    if projects and not package.routes and previous and previous.routes:
         raise ValueError('All prior JAR routes disappeared while registrations remain; independent review required')
-    if previous.content == package.content:
+    if previous and previous.content == package.content:
         print('No change in Hosting content or source selections; skipping deployment.')
         return
     for record in withdrawn_records(history):

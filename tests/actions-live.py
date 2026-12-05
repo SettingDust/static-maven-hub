@@ -58,14 +58,15 @@ class Hosting:
         self.writes = 0
         self.post_timeout = self.upload_timeout = self.fail_http = False
 
-    def live(self): return self.active.copy()
+    def live(self): return None if self.active is None else self.active.copy()
     def permissions(self): pass
     def upload(self, package, intent):
         if self.upload_timeout: raise TimeoutError('No confirmed finalized version')
         return 'v' + str(self.writes + 2)
     def release(self, pending):
         self.writes += 1
-        self.active.update(version=pending['version'], release=str(int(self.active['release']) + 1), message=pending['marker'], type='DEPLOY')
+        release = str(int(self.active['release']) + 1) if self.active else '1'
+        self.active = dict(version=pending['version'], release=release, message=pending['marker'], type='DEPLOY')
         if self.post_timeout: raise TimeoutError('Release response lost')
     def smoke(self, pkg, old):
         if self.fail_http: raise ValueError('HTTP acceptance failed')
@@ -85,7 +86,7 @@ class DriverTest(unittest.TestCase):
         pack = b'new packager'; (source / 'scripts/candidate.ts').write_bytes(pack)
         b = commit(source, 'new')
         self.package = pkg(root / 'new', b, data, pack, b'new')
-        hist = self.hist = repo(root, 'hist', 'hosting-history')
+        hist = self.hist = repo(root, 'hist', d.HISTORY.removeprefix('refs/heads/'))
         shutil.copytree(old.path, hist / 'objects' / old.identity['object'])
         active = dict(old.identity, release='1', version='old')
         s = dict(schema=1, active=active, accepted=True, pending=None, site=d.SITE, maxBytes=1<<20, freezeAt=1)
@@ -94,6 +95,29 @@ class DriverTest(unittest.TestCase):
         env = patch.dict(os.environ, GITHUB_SHA=b, EXPECTED_HISTORY_SHA=head, EXPECTED_BASE_RELEASE='1'); env.start(); self.addCleanup(env.stop)
 
     def deploy(self): d.deploy(self.hist, self.package, self.source, self.cloud)
+
+    def test_first_release_requires_empty_live_and_recovers_without_replay(self):
+        initial = dict(d.state(self.hist), active=None, accepted=False)
+        self.hist = repo(self.hist.parent, 'fresh-hist', d.HISTORY.removeprefix('refs/heads/'))
+        (self.hist / 'state.json').write_text(json.dumps(initial))
+        head = commit(self.hist, 'Initialize new site')
+        work = self.hist.parent / 'build-work'
+        with patch('builtins.print') as output:
+            d.prepare(self.hist, work)
+            output.assert_called_once_with('EMPTY')
+        self.assertFalse((work / 'previous').exists())
+        with patch.dict(os.environ, EXPECTED_HISTORY_SHA=head, EXPECTED_BASE_RELEASE='EMPTY'):
+            with self.assertRaisesRegex(ValueError, 'Live differs'): self.deploy()
+            self.assertEqual(d.tip(self.hist), head)
+            self.cloud.active = None
+            self.cloud.post_timeout = True
+            with self.assertRaises(TimeoutError): self.deploy()
+        d.reconcile(self.hist, self.cloud)
+        self.assertEqual(self.cloud.writes, 1)
+        self.assertTrue(d.state(self.hist)['accepted'])
+        with patch.dict(os.environ, EXPECTED_HISTORY_SHA=d.tip(self.hist), EXPECTED_BASE_RELEASE='1'):
+            self.deploy()
+        self.assertEqual(self.cloud.writes, 1)
 
     def test_release_timeout_recovery(self):
         self.cloud.post_timeout = True
@@ -257,7 +281,7 @@ class DriverTest(unittest.TestCase):
             calls.append(url)
             if d.urlsplit(url).hostname in ('cloudbilling.googleapis.com', 'monitoring.googleapis.com'):
                 raise PermissionError('Financial API denied')
-            self.assertEqual((method, url), ('POST', 'https://cloudresourcemanager.googleapis.com/v1/projects/' + d.SITE + ':testIamPermissions'))
+            self.assertEqual((method, url), ('POST', 'https://cloudresourcemanager.googleapis.com/v1/projects/' + d.PROJECT + ':testIamPermissions'))
             return SimpleNamespace(json=lambda: kwargs['json'])
         cloud.request = request
         for method in ('live', 'upload', 'release', 'smoke'):

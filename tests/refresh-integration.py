@@ -55,7 +55,7 @@ class RefreshIntegration(unittest.TestCase):
             (source / driver.INPUT).write_text(json.dumps({'version': 2, 'projects': [
                 {'coordinate': 'org.example:demo', 'sources': [{'type': 'maven', 'root': ROOT}]}]}))
             sha = commit(source, 'Register author repository')
-            hist = repo(tmp, 'history', 'hosting-history')
+            hist = repo(tmp, 'history', 'hosting-history-settingdust-maven')
             cloud = fixture['Hosting']()
             preload = (TESTS / 'fixtures/platform-candidate/preload.ts').as_posix()
             config = tmp / 'config'

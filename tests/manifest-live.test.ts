@@ -83,6 +83,12 @@ test('the actual full-Git-diff gate catches late paths and reverts but skips doc
 test('candidate build is read-only and deploy consumes the exact immutable artifact', () => {
   const {reconcile,build,deploy} = release.jobs;
   expect(build.needs).toBe('reconcile');expect(build.permissions).toEqual({contents:'read'});
+  for (const job of [reconcile,deploy]) expect(job.steps.find((s:any)=>s.with?.path==='history').with.ref).toBe('refs/heads/hosting-history-settingdust-maven');
+  const command = build.steps.find((s:any)=>s.run?.includes('bun run scripts/candidate.ts mappings/')).run;
+  expect(command).toContain('--site settingdust-maven');
+  expect(command).toContain('if [[ "$RELEASE" == EMPTY ]]; then');
+  expect(command).toContain('history_args=(--first)');
+  expect(command).toContain('history_args=(--active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous")');
   expect(JSON.stringify(build)).not.toContain('secrets.');
   for(const s of build.steps.filter((s:any)=>s.uses?.startsWith('actions/checkout@'))) expect(s.with['persist-credentials']).toBe(false);
   expect(deploy.needs).toEqual(['reconcile','build']);

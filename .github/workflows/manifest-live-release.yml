@@ -10,7 +10,7 @@ permissions:
   contents: read
 
 env:
-  TRUSTED_DRIVER_SHA256: 'bfeeb1df4335e1b7b68627847ded5caa56203db0407f38ed6c93741e75931170'
+  TRUSTED_DRIVER_SHA256: '0cc908f2da69d4648523ced212d5659f3aaa7864866a0892d1e4fe0e88762ce3'
 
 jobs:
   reconcile:
@@ -34,7 +34,7 @@ jobs:
       - &history
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: hosting-history
+          ref: refs/heads/hosting-history-settingdust-maven
           path: history
           fetch-depth: 0
       - &driver
@@ -113,9 +113,14 @@ jobs:
           RELEASE: ${{ steps.prepare.outputs.base }}
         run: |
           set -euo pipefail
+          if [[ "$RELEASE" == EMPTY ]]; then
+            mkdir -p "$RUNNER_TEMP/basis/state"
+            history_args=(--first)
+          else
+            history_args=(--active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous")
+          fi
           bun run scripts/candidate.ts mappings/projects.json "$RUNNER_TEMP/candidate" \
-            --site static-maven-hub --state-root "$RUNNER_TEMP/basis/state" \
-            --active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous"
+            --site settingdust-maven --state-root "$RUNNER_TEMP/basis/state" "${history_args[@]}"
           bun run scripts/candidate.ts verify "$RUNNER_TEMP/candidate"
           test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
