@@ -24,6 +24,39 @@ function setup(temp:string){
 }
 const versions=(xml:Buffer)=>Array.from(xml.toString().matchAll(/<version>([^<]+)<\/version>/g),m=>m[1]);
 
+const pluginId='org.example.greeting', markerId=pluginId+'.gradle.plugin';
+const markerDir=pluginId.replaceAll('.','/')+'/'+markerId+'/', markerBase=markerDir+'1.0/'+markerId+'-1.0';
+function markerFixture(a:ReturnType<typeof authorFixture>, manifest:string, packaging:string){
+  const pom=Buffer.from([
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">',
+    '  <modelVersion>4.0.0</modelVersion>',
+    `  <groupId>${pluginId}</groupId><artifactId>${markerId}</artifactId><version>1.0</version>`,
+    packaging,
+    '  <dependencies><dependency><groupId>org.example</groupId><artifactId>greeting-impl</artifactId><version>1.0</version></dependency></dependencies>',
+    '</project>','',
+  ].join('\r\n'));
+  writeFileSync(manifest, JSON.stringify({version:2,projects:[{coordinate:pluginId+':'+markerId,sources:[{type:'maven',root}]}]}));
+  a.files.clear(); a.files.set(markerDir+'maven-metadata.xml',Buffer.from(`<metadata><groupId>${pluginId}</groupId><artifactId>${markerId}</artifactId><versioning><versions><version>1.0</version></versions></versioning></metadata>`));
+  a.files.set(markerBase+'.pom',pom); return pom;
+}
+test('publishes the original Gradle plugin marker POM and implementation dependency without a main JAR',()=>fixture(async({a,manifest,build,redirects})=>{
+  const pom=markerFixture(a,manifest,'  <packaging>pom</packaging>');
+  const out=await build('marker'), path=join(out,'public/maven',markerBase);
+  expect(readFileSync(path+'.pom')).toEqual(pom);
+  expect(versions(readFileSync(join(out,'public/maven',markerDir,'maven-metadata.xml')))).toEqual(['1.0']);
+  expect(redirects(out)).toEqual([]); expect(existsSync(path+'.jar')).toBe(false);
+}));
+for(const [name,packaging] of [
+  ['default',''], ['explicit jar','<packaging>jar</packaging>'],
+  ['nested packaging','<properties><packaging>pom</packaging></properties>'],
+])test(`${name}: a missing main JAR still rejects the candidate`,()=>fixture(async({a,manifest,temp,build})=>{
+  markerFixture(a,manifest,packaging);
+  await expect(build('rejected')).rejects.toThrow();
+  expect(a.hits.some(h=>h.endsWith(' '+markerBase+'.jar'))).toBe(true);
+  expect(existsSync(join(temp,'rejected'))).toBe(false);
+}));
+
 test('one project registration discovers version additions, late sources and only GMM-referenced variants',()=>fixture(async({a,manifest,registration,build,redirects})=>{
   const published=await build('first'), read=(out:string,path:string)=>readFileSync(join(out,'public/maven',path));
   const old=[first+'.jar',first+'-runtime.jar'].map(p=>root+p).sort();

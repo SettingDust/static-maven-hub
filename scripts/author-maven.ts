@@ -53,6 +53,19 @@ function versionsFrom(xml:string,group:string,artifact:string,h:Helpers){
   if(versions.some(v=>!h.safeSegment(v)||v.endsWith('-SNAPSHOT')))throw Error('Unsafe version or unsupported SNAPSHOT');
   return [...new Set(versions)];
 }
+
+// Bun keeps namespace declarations as attributes. Match only a direct Maven
+// model field, never example XML, plugin configuration or a foreign element.
+function isPomPackaging(pom:Buffer){
+  const project=Bun.XML.parse(decode(pom),{compact:false});
+  const ns=project.attributes.xmlns??'';
+  if(project.name!=='project' || (ns!=='' && ns!=='http://maven.apache.org/POM/4.0.0'))return false;
+  const fields=project.children.filter(n=>typeof n==='object' && 'name' in n && n.name==='packaging' && (n.attributes.xmlns??ns)===ns);
+  if(fields.length!==1)return false;
+  const field=fields[0];
+  if(typeof field==='string' || !('children' in field) || field.children.some(n=>typeof n==='object' && 'name' in n))return false;
+  return field.children.filter(n=>typeof n==='string').join('').trim()==='pom';
+}
 export function versionIndex(group:string,artifact:string,versions:Iterable<string>){
   return Buffer.from(`<?xml version="1.0" encoding="UTF-8"?>\n<metadata><groupId>${group}</groupId><artifactId>${artifact}</artifactId><versioning><versions>${Array.from(versions,v=>`<version>${v}</version>`).join('')}</versions></versioning></metadata>\n`);
 }
@@ -76,12 +89,12 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
   const add=(name:string,why:string,b?:Buffer)=>{
     const path=base+name,url=root+path;files.push({path,url});reasons.set(path,why);if(b)descriptors.set(url,b);
   };
-  const optionalBytes=async(name:string)=>{const url=root+base+name,r=await request(url,'GET',send,true);return r ? bytes(r,url) : null;};
-  const pom=stem+'.pom';
-  if(mixed){const b=await optionalBytes(pom);if(b)add(pom,'已确认作者原始 POM',b);}
-  else add(pom,'作者版本索引中的标准 POM');
-  const jars=new Map([[stem+'.jar','作者标准主包']]);
-  const moduleName=stem+'.module',mod=await optionalBytes(moduleName);
+  const descriptor=async(name:string,optional:boolean)=>{const url=root+base+name,r=await request(url,'GET',send,optional);return r ? bytes(r,url) : null;};
+  const pom=stem+'.pom',original=await descriptor(pom,mixed);
+  if(original)add(pom,'已确认作者原始 POM',original);
+  const jars=new Map<string,string>();
+  if(!original || !isPomPackaging(original))jars.set(stem+'.jar','作者标准主包');
+  const moduleName=stem+'.module',mod=await descriptor(moduleName,true);
   if(mod){
     const g=JSON.parse(decode(mod));if(g?.formatVersion!=='1.1'||!Array.isArray(g.variants))throw Error('Invalid Gradle metadata');
     for(const variant of g.variants){
