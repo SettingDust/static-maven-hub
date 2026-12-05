@@ -24,6 +24,24 @@
       ]
     },
     {
+      "coordinate": "earth.terrarium.cloche:earth.terrarium.cloche.gradle.plugin",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/cloche/maven/"
+        }
+      ]
+    },
+    {
+      "coordinate": "earth.terrarium:cloche-models",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/cloche/maven/"
+        }
+      ]
+    },
+    {
       "coordinate": "net.msrandom:class-extension-annotations",
       "sources": [
         {
