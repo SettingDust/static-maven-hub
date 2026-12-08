@@ -1,3 +1,4 @@
+import {parallelMap} from './parallel-map';
 import {releaseWarning} from './release-warning';
 import {authorRelease,authorVersions,versionIndex,type Entry,type Helpers} from './author-maven';
 import {mrProjectRef,platformFiles,type PlatformFile} from './platform-api';
@@ -47,10 +48,16 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
     }
   }
   const projects=registrations(raw,h),hasPlatforms=projects.some(p=>p.platforms.length);
-  const history=hasPlatforms?readPlatformHistory():{},choices:Record<string,string>=Object.create(null);
-  const files:Entry[]=[],indexes=new Map<string,Buffer>(),descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
-  const reasons=new Map<string,string>(),platform=new Map<string,PlatformFile>();
-  for(const {group,artifact,roots,platforms} of projects){
+  const history=hasPlatforms?readPlatformHistory():{};
+  function outputs(){
+    const files:Entry[]=[],indexes=new Map<string,Buffer>(),descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
+    const reasons=new Map<string,string>(),platform=new Map<string,PlatformFile>();
+    const choices:Record<string,string>=Object.create(null);
+    return {files,indexes,descriptors,reasons,platform,generated,choices};
+  }
+  const projectsFound=await parallelMap(projects,4,async ({group,artifact,roots,platforms})=>{
+    const result=outputs();
+    const {files,indexes,descriptors,reasons,platform,generated,choices}=result;
     const ga=group.replaceAll('.','/')+'/'+artifact,mixed=platforms.length>0;
     const versions=new Set<string>(), inventories=new Map<string,Set<string>>();
     for(const root of roots){
@@ -115,6 +122,17 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
       if(files.length!==first)visible.push(version);
     }
     if(visible.length)indexes.set(ga+'/maven-metadata.xml',versionIndex(group,artifact,visible));
+    return result;
+  });
+  const merged=outputs();
+  for(const result of projectsFound){
+    for(const file of result.files)merged.files.push(file);
+    Object.assign(merged.choices,result.choices);
+    for(const [path,file] of result.platform)merged.platform.set(path,file);
+    for(const [path,reason] of result.reasons)merged.reasons.set(path,reason);
+    for(const key of ['indexes','descriptors','generated'] as const){
+      for(const [path,bytes] of result[key])merged[key].set(path,bytes);
+    }
   }
-  return {files,indexes,descriptors,reasons,platform,generated,choices,hasPlatforms};
+  return {...merged,hasPlatforms};
 }

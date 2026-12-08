@@ -124,7 +124,7 @@ test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({
   try{
     process.env.HUB_JAR_DIGEST_CACHE=join(temp,'digests.json');
     updateChecksum();await build('cold');expect(a.hits).toContain('GET '+path);
-    a.hits.length=0;await build('warm');expect(a.hits).not.toContain('GET '+path);
+    a.hits.length=0;await build('warm');expect(a.hits).not.toContain('GET '+path);expect(a.hits).not.toContain('HEAD '+path);
     expect(a.hits).toContain('GET '+path+'.sha256');
     a.files.set(path,a.variant);a.files.delete(path+'.sha1');updateChecksum();
     a.hits.length=0;await build('changed');expect(a.hits).toContain('GET '+path);

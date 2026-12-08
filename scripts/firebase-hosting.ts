@@ -1,3 +1,4 @@
+import {parallelMap} from './parallel-map';
 import {releaseWarning} from './release-warning';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
@@ -140,13 +141,9 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
      algorithms.every(alg=>new RegExp(`^[0-9a-f]{${{md5:32,sha1:40,sha256:64,sha512:128}[alg]}}$`).test(previous.digests[alg])) &&
      Number.isSafeInteger(previous.size) && previous.size>0 && (platform?.size===undefined || previous.size===platform.size) &&
      Object.entries(expected).every(([alg,digest])=>previous.digests[alg]===digest)){
-    const head=await send(entry.url,{method:'HEAD',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
-    await head.body?.cancel();
-    if(head.status===200 && !head.headers.has('content-range') && (!head.headers.has('content-length') || head.headers.get('content-length')===String(previous.size))){
-      const path=join(pub,'maven',entry.path);mkdirSync(dirname(path),{recursive:true});
-      for(const alg of ['sha1','sha256'])writeFileSync(path+'.'+alg,previous.digests[alg]+'\n',{flag:'wx'});
-      return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
-    }
+    const path=join(pub,'maven',entry.path);mkdirSync(dirname(path),{recursive:true});
+    for(const alg of ['sha1','sha256'])writeFileSync(path+'.'+alg,previous.digests[alg]+'\n',{flag:'wx'});
+    return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
   }
   const res = await get(entry.url,send);
   if(res.status!==200)throw Error('Upstream GET '+entry.url+' for '+entry.path+' returned HTTP '+res.status+': '+await responseDetail(res));
@@ -227,18 +224,17 @@ export async function generateHosting(manifestPath: string, output: string, send
       try{previous=JSON.parse(readFileSync(cachePath,'utf8'))??{};}catch{releaseWarning('Ignoring unreadable JAR digest cache');}
     }
     const next:Record<string,CachedJar>={};
-    for(let start=0;start<files.length;start+=4){
-      const batch=files.slice(start,start+4);
-      const results=await Promise.allSettled(batch.map(entry=>materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url])));
-      for(const [i,result] of results.entries()){
-        const entry=batch[i];
-        if(result.status==='rejected'){
-          if(!warnOnError && !sourceAttachment(entry.path))throw result.reason;
-          omit(entry.path,result.reason);continue;
-        }
-        facts.set(entry.path,result.value);
-        if(entry.path.endsWith('.jar'))next[entry.url]={size:result.value.size,digests:result.value.digests};
+    const results=await parallelMap(files,4,async entry=>{
+      try{return await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url]);}
+      catch(error){
+        if(!warnOnError && !sourceAttachment(entry.path))throw error;
+        omit(entry.path,error);return null;
       }
+    });
+    for(const [i,result] of results.entries()){
+      if(!result)continue;
+      const entry=files[i];facts.set(entry.path,result);
+      if(entry.path.endsWith('.jar'))next[entry.url]={size:result.size,digests:result.digests};
     }
     for (const [module,info] of facts) for (const ref of info.refs||[]) {
       if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar')){
