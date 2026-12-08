@@ -70,7 +70,7 @@ test('mixed build probes unindexed author paths, restores late attachment and ne
   a.files.delete(metadataPath);a.files.delete(first+'.pom');const mixed=await build('mixed',[maven,mr]);
   expect(mixed.routes).toContain(author+first+'.jar');expect(mixed.routes).not.toContain(main);expect(mixed.routes).toContain(extra);
   expect(mixed.has(first+'.pom')).toBe(false);expect(mixed.bytes(first+'.module')).toEqual(a.files.get(first+'.module')!);
-  const path=first+suffix;expect(a.hits).toContain('HEAD '+path);a.files.set(path,a.main);
+  const path=first+suffix;expect(a.hits).toContain('GET '+path);expect(a.hits.some(hit=>hit.startsWith('HEAD '))).toBe(false);a.files.set(path,a.main);
   const start=hits.length,restored=await build('restored',[mr,maven],mixed.choices);
   expect(restored.routes).toContain(author+path);expect(restored.choices[path]).toBe(JSON.stringify(['maven']));
   expect(hits.slice(start)).not.toContain('GET '+extra);expect(restored.bytes(path+'.sha256').toString().trim()).toBe(digest(a.main));
@@ -81,7 +81,7 @@ test('reactivated attachment names require fresh author evidence even after plat
   releases.get('r1')!.files.pop();const checkpoint=hits.length;
   const gone=await build('both-absent',sources,fromPlatform.choices);
   expect(gone.has(path+'.sha256')).toBe(false);expect(gone.choices[path]).toBeUndefined();
-  expect(hits.slice(checkpoint)).toContain('HEAD '+author+path);expect(hits.slice(checkpoint)).not.toContain('GET '+extra);
+  expect(hits.slice(checkpoint)).toContain('GET '+author+path);expect(hits.slice(checkpoint)).not.toContain('GET '+extra);
   a.files.set(path,a.main);const restored=await build('restored',sources,fromPlatform.choices);
   expect(restored.routes).toContain(author+path);expect(restored.routes).not.toContain(extra);
   expect(restored.bytes(path+'.sha256').toString().trim()).toBe(digest(a.main));

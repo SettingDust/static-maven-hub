@@ -128,7 +128,7 @@ async function responseDetail(res:Response){
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
 type CachedJar=Pick<Facts,'size'|'digests'>;
-async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile,previous?:CachedJar){
+async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile,previous?:CachedJar,allowMissing=false){
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
   if(jar && !platform){
@@ -146,6 +146,7 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
     return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
   }
   const res = await get(entry.url,send);
+  if(allowMissing && (res.status===404 || res.status===410)){await res.body?.cancel();return null;}
   if(res.status!==200)throw Error('Upstream GET '+entry.url+' for '+entry.path+' returned HTTP '+res.status+': '+await responseDetail(res));
   if (res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
     await res.body?.cancel(); throw Error(`Need a complete unencoded 200 response for ${entry.path} (received ${res.status})`);
@@ -228,7 +229,20 @@ export async function generateHosting(manifestPath: string, output: string, send
     const next:Record<string,CachedJar>={};
     const filesStart=performance.now();
     const results=await parallelMap(files,4,async entry=>{
-      try{return await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url]);}
+      try{
+        const sources=project?.jarSources.get(entry.path);
+        if(!sources || !project)return await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url]);
+        for(const candidate of sources){
+          const selected={path:entry.path,url:candidate.url};
+          const facts=await materialize(selected,pub,selectedFetch,candidate.platform,previous[candidate.url],candidate.optional);
+          if(!facts)continue;
+          entry.url=candidate.url;
+          project.reasons.set(entry.path,candidate.reason);
+          if(candidate.choice)project.choices[entry.path]=candidate.choice;
+          return facts;
+        }
+        return null;
+      }
       catch(error){
         if(!warnOnError && !sourceAttachment(entry.path))throw error;
         omit(entry.path,error);return null;

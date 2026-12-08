@@ -1,4 +1,3 @@
-import {releaseWarning} from './release-warning';
 // Project registration is deliberately separate from the v1 release manifest.
 // Only this adapter performs discovery. It never buffers or probes a JAR body.
 import {createHash} from 'node:crypto';
@@ -6,7 +5,7 @@ import {createHash} from 'node:crypto';
 export type Entry={path:string,url:string};
 export type Helpers={safeSegment:(s:string)=>boolean, root:(s:unknown)=>string,
   sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<unknown>};
-async function request(url:string,method:'GET'|'HEAD',send:typeof fetch,optional:boolean) {
+async function request(url:string,method:'GET',send:typeof fetch,optional:boolean) {
   const r=await send(url,{method,redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
   if(optional && [404,410].includes(r.status)){await r.body?.cancel();return null;}
   if(r.status!==200 || r.headers.has('content-range') || (r.headers.get('content-encoding')||'identity').toLowerCase()!=='identity'){await r.body?.cancel();throw Error(`Cannot discover ${url}: HTTP ${r.status}`);}
@@ -85,17 +84,18 @@ export async function authorVersions(root:string,group:string,artifact:string,se
 
 // For mixed registrations, prove existence at each concrete author path,
 // including versions and attachment names learned only from the platform.
-export async function authorRelease(root:string,base:string,stem:string,classifiers:string[],mixed:boolean,send:typeof fetch,h:Helpers,warnOnError=false){
+export async function authorRelease(root:string,base:string,stem:string,classifiers:string[],mixed:boolean,send:typeof fetch,h:Helpers,
+  measure:<T>(stage:string,operation:()=>Promise<T>)=>Promise<T>){
   const files:Entry[]=[],descriptors=new Map<string,Buffer>(),reasons=new Map<string,string>();
   const add=(name:string,why:string,b?:Buffer)=>{
     const path=base+name,url=root+path;files.push({path,url});reasons.set(path,why);if(b)descriptors.set(url,b);
   };
   const descriptor=async(name:string,optional:boolean)=>{const url=root+base+name,r=await request(url,'GET',send,optional);return r ? bytes(r,url) : null;};
-  const pom=stem+'.pom',original=await descriptor(pom,mixed);
+  const pom=stem+'.pom',original=await measure('POM GET',()=>descriptor(pom,mixed));
   if(original)add(pom,'已确认作者原始 POM',original);
   const jars=new Map<string,string>();
   if(!original || !isPomPackaging(original))jars.set(stem+'.jar','作者标准主包');
-  const moduleName=stem+'.module',mod=await descriptor(moduleName,true);
+  const moduleName=stem+'.module',mod=await measure('Gradle module GET',()=>descriptor(moduleName,true));
   if(mod){
     const g=JSON.parse(decode(mod));if(g?.formatVersion!=='1.1'||!Array.isArray(g.variants))throw Error('Invalid Gradle metadata');
     for(const variant of g.variants){
@@ -111,14 +111,6 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
   if(probeSources)jars.set(sources,'已确认存在的标准 sources 附件');
   for(const c of classifiers){const name=stem+(c?'-'+c:'')+'.jar';if(!jars.has(name))jars.set(name,'已确认作者提供同名附件');}
   for(const [name,why] of jars){
-    if(mixed || (name===sources && probeSources)){
-      try{
-        const r=await request(root+base+name,'HEAD',send,true);if(!r)continue;await r.body?.cancel();
-      }catch(error){
-        if(!warnOnError && name!==sources)throw error;
-        releaseWarning(`Skipping artifact at ${root+base+name}: ${error}`);continue;
-      }
-    }
     add(name,why);
   }
   return {files,descriptors,reasons};

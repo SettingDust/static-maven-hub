@@ -137,7 +137,7 @@ test('removing all platform registrations validates the active release but drops
   expect(stale.code).not.toBe(0);expect(existsSync(invalid)).toBe(false);
 },180_000);
 test('digest disagreement, unread CF page and temporary author failure cannot deliver a partial package',()=>{
-  for(const [kind,s,hit,method] of [['mr',{badHash:true},primary,'GET'],['cf',{cfNextFailure:true},cfApi+'/files?index=1&pageSize=50','GET'],['mixed',{authorStatus:503},author.root+base+'.jar','HEAD'],['mixed',{authorStatus:429},author.root+base+'.jar','HEAD']] as const){
+  for(const [kind,s,hit,method] of [['mr',{badHash:true},primary,'GET'],['cf',{cfNextFailure:true},cfApi+'/files?index=1&pageSize=50','GET'],['mixed',{authorStatus:503},author.root+base+'.jar','GET'],['mixed',{authorStatus:429},author.root+base+'.jar','GET']] as const){
     const r=run(kind,s);expect(r.hits(hit,method)).toBeGreaterThan(0);assert.notEqual(r.result.code,0);expect(existsSync(r.out)).toBe(false);
   }
 },240_000);

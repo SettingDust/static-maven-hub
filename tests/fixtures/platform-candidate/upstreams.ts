@@ -35,6 +35,7 @@ export function upstreams(s:Settings={}){
   for(const key of [index,author.root+base+'.pom'])for(const alg of ['sha1','sha256'])put(key+'.'+alg,undefined,404);
   for(const suffix of ['.module','-sources.jar'])put(author.root+base+suffix,undefined,404);
   if(!s.restoredAttachment)put(recoveredAttachment,undefined,404);
+  for(const alg of ['sha1','sha256'])put(author.root+base+'-sources.jar.'+alg,undefined,404);
   if(!s.authorMain)put(author.root+base+'.jar',undefined,s.authorStatus??404,{'retry-after':'0'});
   return routes;
 }
