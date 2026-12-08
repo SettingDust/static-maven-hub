@@ -11,7 +11,7 @@ const release = load('manifest-live-release');
 const gate = wf.jobs.validate.steps.find((s:any) => s.id === 'change');
 
 test('the trusted driver pin matches the reviewed LF bytes', () => {
-  const source = readFileSync(new URL('../scripts/actions-live.py', import.meta.url), 'utf8').replaceAll('\r\n','\n');
+  const source = readFileSync(new URL('../scripts/deploy-hosting.py', import.meta.url), 'utf8').replaceAll('\r\n','\n');
   expect(release.env.TRUSTED_DRIVER_SHA256).toBe(createHash('sha256').update(source).digest('hex'));
 });
 
@@ -36,7 +36,7 @@ test('only main pushes and explicit or scheduled main refreshes can enter the se
   expect(wf.jobs.release.concurrency).toEqual({group:'hosting-live-static-maven-hub',queue:'max'});
   expect(wf.jobs.release.uses).toBe('./.github/workflows/manifest-live-release.yml');
   expect(Object.keys(release.on)).toEqual(['workflow_call']);
-  expect(release.jobs.reconcile.if.split(/\s*&&\s*/)).toEqual(wf.jobs.validate.if.split(/\s*&&\s*/));
+  expect(release.jobs.build.if.split(/\s*&&\s*/)).toEqual(wf.jobs.validate.if.split(/\s*&&\s*/));
 });
 
 test('the actual full-Git-diff gate catches late paths and reverts but skips docs-only successors', () => {
@@ -81,35 +81,19 @@ test('the actual full-Git-diff gate catches late paths and reverts but skips doc
 },60_000);
 
 test('candidate build is read-only and deploy consumes the exact immutable artifact', () => {
-  const {reconcile,build,deploy} = release.jobs;
-  expect(build.needs).toBe('reconcile');expect(build.permissions).toEqual({contents:'read'});
-  for (const job of [reconcile,deploy]) expect(job.steps.find((s:any)=>s.with?.path==='history').with.ref).toBe('refs/heads/hosting-history-settingdust-maven');
-  const command = build.steps.find((s:any)=>s.run?.includes('bun run scripts/candidate.ts mappings/')).run;
-  expect(command).toContain('--site settingdust-maven');
-  expect(command).toContain('if [[ "$RELEASE" == EMPTY ]]; then');
-  expect(command).toContain('history_args=(--first)');
-  expect(command).toContain('history_args=(--active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous")');
+  const {build,deploy} = release.jobs;
+  expect(Object.keys(release.jobs)).toEqual(['build','deploy']);
+  expect(deploy.needs).toBe('build');
+  for (const job of [wf.jobs.release,build,deploy]) expect(job.permissions).toEqual({contents:'read'});
   expect(JSON.stringify(build)).not.toContain('secrets.');
-  for(const s of build.steps.filter((s:any)=>s.uses?.startsWith('actions/checkout@'))) expect(s.with['persist-credentials']).toBe(false);
-  expect(deploy.needs).toEqual(['reconcile','build']);
-  const upload=build.steps.find((s:any)=>s.id==='upload');
-  expect(upload.with['retention-days']).toBe(1);
+  expect(build.steps.find((s:any)=>s.run?.includes('scripts/candidate.ts verify')).run).toContain('--site settingdust-maven --state-root "$RUNNER_TEMP/state" --first');
   expect(build.outputs.artifact).toBe('${{ steps.upload.outputs.artifact-id }}');
+  expect(build.steps.find((s:any)=>s.id==='upload').with['retention-days']).toBe(1);
   expect(deploy.steps.find((s:any)=>s.uses?.startsWith('actions/download-artifact@')).with['artifact-ids']).toBe('${{ needs.build.outputs.artifact }}');
-  for(const job of [reconcile,build,deploy]) {
-    expect(job.steps.some((s:any)=>s.run?.includes('sha256sum --strict -c'))).toBe(true);
-    const verify = job.steps.find((s:any)=>s.run?.includes('sha256sum --strict -c'));
-    expect(verify.run).toContain('driver="history/trusted/actions-live-$TRUSTED_DRIVER_SHA256.py"');
-    expect(verify.run).toContain('echo "TRUSTED_DRIVER=$driver" >> "$GITHUB_ENV"');
-    expect(job.steps.findIndex((s:any)=>s===verify)).toBeLessThan(job.steps.findIndex((s:any)=>s.run?.includes('/usr/bin/python3 -I -B "$TRUSTED_DRIVER"')));
-    for(const s of job.steps.filter((s:any)=>s.uses)) expect(s.uses).toMatch(/@[a-f0-9]{40}$/);
-  }
-  for(const job of [reconcile,deploy]) {
-    const secretSteps=job.steps.filter((s:any)=>JSON.stringify(s.env??{}).includes('secrets.'));
-    expect(secretSteps).toHaveLength(1);
-    expect(secretSteps[0].run).toContain('/usr/bin/python3 -I -B "$TRUSTED_DRIVER"');
-    expect(JSON.stringify(job.steps)).not.toContain('scripts/candidate.ts');
-  }
-  expect(deploy.steps.at(-1).env.EXPECTED_BASE_RELEASE).toBe('${{ needs.build.outputs.base }}');
-  expect(deploy.steps.at(-1).env.EXPECTED_HISTORY_SHA).toBe('${{ needs.reconcile.outputs.history }}');
+  expect(JSON.stringify(deploy)).not.toMatch(/bun run|firebase deploy|hosting-history/);
+  const secretSteps=deploy.steps.filter((s:any)=>JSON.stringify(s.env??{}).includes('secrets.'));
+  expect(secretSteps).toHaveLength(1);
+  expect(secretSteps[0].run).toContain('/usr/bin/python3 -I -B source/scripts/deploy-hosting.py');
+  expect(deploy.steps.some((s:any)=>s.run?.includes('sha256sum --strict -c -'))).toBe(true);
+  for(const job of [build,deploy]) for(const s of job.steps.filter((s:any)=>s.uses)) expect(s.uses).toMatch(/@[a-f0-9]{40}$/);
 });

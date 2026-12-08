@@ -102,12 +102,28 @@ function checkJar(head:Buffer,tail:Buffer,size:number){
   }throw Error('Missing or inconsistent ZIP/JAR end directory');
 }
 
+async function responseDetail(res:Response){
+  if(!res.body)return 'empty response body';
+  if(!/text|xml|json/i.test(res.headers.get('content-type')??'')){await res.body.cancel();return 'no textual error details';}
+  const reader=res.body.getReader(),decoder=new TextDecoder();
+  let remaining=2048,detail='';
+  try{
+    while(remaining>0){
+      const {done,value}=await reader.read();if(done)break;
+      const prefix=value.subarray(0,remaining);detail+=decoder.decode(prefix,{stream:true});remaining-=prefix.length;
+    }
+    detail+=decoder.decode();
+  }catch{return 'unable to read error details';}finally{await reader.cancel().catch(()=>{});}
+  return JSON.stringify(detail.replace(/\s+/g,' ').trim().slice(0,600));
+}
+
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
 async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile){
   const jar = entry.path.endsWith('.jar');
   const res = await get(entry.url,send);
-  if (res.status!==200 || res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
+  if(res.status!==200)throw Error('Upstream GET '+entry.url+' for '+entry.path+' returned HTTP '+res.status+': '+await responseDetail(res));
+  if (res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
     await res.body?.cancel(); throw Error(`Need a complete unencoded 200 response for ${entry.path} (received ${res.status})`);
   }
   const hashers=algorithms.map(a=>createHash(a)), parts: Uint8Array[] = [];

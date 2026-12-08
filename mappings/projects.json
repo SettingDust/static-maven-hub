@@ -6,7 +6,11 @@
       "sources": [
         {
           "type": "maven",
-          "root": "https://raw.githubusercontent.com/settingdust/maven/fc270a364f888a432c3d29051cf999752117650c/repository/"
+          "root": "https://raw.githubusercontent.com/SettingDust/preloading-tricks/maven/"
+        },
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/settingdust/maven/main/repository/"
         },
         {
           "type": "modrinth",

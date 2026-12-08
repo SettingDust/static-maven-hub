@@ -62,19 +62,16 @@ jobs:
           no-cache: true
       - name: Run controlled tests
         if: steps.change.outputs.eligible == 'true'
-        run: bun test tests/manifest-live.test.ts tests/request-sync.test.ts tests/bootstrap-hosting-history.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
-      - name: Exercise publisher recovery offline
+        run: bun test tests/manifest-live.test.ts tests/request-sync.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
+      - name: Exercise Hosting deployment offline
         if: steps.change.outputs.eligible == 'true'
-        run: python3 -IB tests/actions-live.py
-      - name: Exercise upstream refresh offline
-        if: steps.change.outputs.eligible == 'true'
-        run: python3 -IB tests/refresh-integration.py
+        run: python3 -IB tests/deploy-hosting.py
 
   release:
     needs: validate
     if: needs.validate.outputs.eligible == 'true'
     permissions:
-      contents: write
+      contents: read
     concurrency:
       group: hosting-live-static-maven-hub
       queue: max

@@ -9,77 +9,22 @@ on:
 permissions:
   contents: read
 
+
 env:
-  TRUSTED_DRIVER_SHA256: '0cc908f2da69d4648523ced212d5659f3aaa7864866a0892d1e4fe0e88762ce3'
+  TRUSTED_DRIVER_SHA256: '79f9e3b2ab2e3999b2ba20b0fe12182d9c570d0c8b0b51e5f192d330a8d63397'
 
 jobs:
-  reconcile:
+  build:
     if: >-
       github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
       (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))
-    permissions:
-      contents: write
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      history: ${{ steps.resolve.outputs.history }}
-    steps:
-      - &source
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ github.sha }}
-          path: source
-          fetch-depth: 0
-      - &history
-        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: refs/heads/hosting-history-settingdust-maven
-          path: history
-          fetch-depth: 0
-      - &driver
-        name: Verify the reviewed publisher driver
-        shell: bash
-        run: |
-          set -euo pipefail
-          driver="history/trusted/actions-live-$TRUSTED_DRIVER_SHA256.py"
-          test -f "$driver" && test ! -L "$driver"
-          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" "$driver" | sha256sum --strict -c -
-          echo "TRUSTED_DRIVER=$driver" >> "$GITHUB_ENV"
-      - &tools
-        name: Prepare trusted publisher environment
-        shell: bash
-        run: |
-          set -euo pipefail
-          sudo apt-get -q update
-          sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests
-          git -C history config user.name 'github-actions[bot]'
-          git -C history config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-      - name: Reconcile remote release with durable history
-        id: resolve
-        shell: bash
-        env:
-          SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
-        run: |
-          set -euo pipefail
-          umask 077
-          GOOGLE_APPLICATION_CREDENTIALS=$(mktemp "$RUNNER_TEMP/firebase.XXXXXXXX")
-          export GOOGLE_APPLICATION_CREDENTIALS
-          trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
-          printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
-          unset SERVICE_ACCOUNT
-          /usr/bin/python3 -I -B "$TRUSTED_DRIVER" reconcile history source
-          echo "history=$(git -C history rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-
-  build:
-    needs: reconcile
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
-      base: ${{ steps.prepare.outputs.base }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -87,40 +32,18 @@ jobs:
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
-        with:
-          ref: ${{ needs.reconcile.outputs.history }}
-          path: history
-          fetch-depth: 0
-          persist-credentials: false
-      - *driver
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
         with:
           bun-version: 1.4.2
           no-cache: true
-      - name: Restore and verify active candidate
-        shell: bash
-        id: prepare
-        run: |
-          set -euo pipefail
-          base=$(/usr/bin/python3 -I -B "$TRUSTED_DRIVER" prepare history "$RUNNER_TEMP/basis")
-          [[ "$base" =~ ^[A-Za-z0-9._-]{1,128}$ ]]
-          echo "base=$base" >> "$GITHUB_OUTPUT"
       - name: Build and verify deployable bytes
         working-directory: source
         shell: bash
-        env:
-          RELEASE: ${{ steps.prepare.outputs.base }}
         run: |
           set -euo pipefail
-          if [[ "$RELEASE" == EMPTY ]]; then
-            mkdir -p "$RUNNER_TEMP/basis/state"
-            history_args=(--first)
-          else
-            history_args=(--active "$RELEASE" --previous "$RUNNER_TEMP/basis/previous")
-          fi
+          mkdir "$RUNNER_TEMP/state"
           bun run scripts/candidate.ts mappings/projects.json "$RUNNER_TEMP/candidate" \
-            --site settingdust-maven --state-root "$RUNNER_TEMP/basis/state" "${history_args[@]}"
+            --site settingdust-maven --state-root "$RUNNER_TEMP/state" --first
           bun run scripts/candidate.ts verify "$RUNNER_TEMP/candidate"
           test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
@@ -133,16 +56,26 @@ jobs:
           compression-level: 0
 
   deploy:
-    needs: [reconcile, build]
+    needs: build
     permissions:
-      contents: write
+      contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - *source
-      - *history
-      - *driver
-      - *tools
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: source
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify reviewed deploy driver
+        shell: bash
+        run: |
+          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" source/scripts/deploy-hosting.py | sha256sum --strict -c -
+      - name: Install Hosting API dependencies
+        run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
@@ -152,16 +85,12 @@ jobs:
         shell: bash
         env:
           SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
-          EXPECTED_BASE_RELEASE: ${{ needs.build.outputs.base }}
-          EXPECTED_HISTORY_SHA: ${{ needs.reconcile.outputs.history }}
         run: |
           set -euo pipefail
-          test "$(git -C history rev-parse HEAD)" = "$EXPECTED_HISTORY_SHA"
           umask 077
           GOOGLE_APPLICATION_CREDENTIALS=$(mktemp "$RUNNER_TEMP/firebase.XXXXXXXX")
           export GOOGLE_APPLICATION_CREDENTIALS
           trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
           printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
           unset SERVICE_ACCOUNT
-          /usr/bin/python3 -I -B "$TRUSTED_DRIVER" deploy history "$RUNNER_TEMP/candidate" source
-
+          /usr/bin/python3 -I -B source/scripts/deploy-hosting.py "$RUNNER_TEMP/candidate" source

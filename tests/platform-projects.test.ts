@@ -13,6 +13,7 @@ const api='https://api.modrinth.com/v2/',cdn='https://cdn.modrinth.com/data/Demo
 const digest=(bytes:Buffer,alg='sha256')=>createHash(alg).update(bytes).digest('hex');
 function setup(dir:string){
   const a=authorFixture(),hits:string[]=[],names=['r1'];
+  const authors=new Map([[author,a]]);
   const origin=(id:string,file:string)=>cdn+id+'/'+file;
   const mainName='demo-1.0.jar',extraName='demo-1.0'+suffix;
   const make=(id:string,version='1.0')=>({id,project_id:'Demo',version_number:version,loaders:['unrelated'],files:[
@@ -23,7 +24,7 @@ function setup(dir:string){
   const send=(async(url:string,init:RequestInit)=>{
     hits.push((init.method??'GET')+' '+url);expect(init.redirect).toBe('manual');expect(init.credentials).toBe('omit');
     if(special.has(url))return special.get(url)!();
-    if(url.startsWith(author))return a.reply(url.slice(author.length),init.method??'GET');
+    for(const [root,repo] of authors)if(url.startsWith(root))return repo.reply(url.slice(root.length),init.method??'GET');
     if(url===api+'project/Demo')return Response.json({id:'Demo',versions:names,title:'<Demo & Co>',description:'simple & clear'});
     if(url.startsWith(api+'versions?'))return Response.json(names.map(n=>releases.get(n)));
     if(url.startsWith(cdn)){
@@ -40,9 +41,9 @@ function setup(dir:string){
     const restore=process.env.HUB_PLATFORM_IO;process.env.HUB_PLATFORM_IO=ctx;
     try{await generateHosting(manifest,out,send);}finally{if(restore===undefined)delete process.env.HUB_PLATFORM_IO;else process.env.HUB_PLATFORM_IO=restore;}
     const routes=(JSON.parse(readFileSync(join(out,'firebase.json'),'utf8')).hosting.redirects as {destination:string}[]).map(r=>r.destination);
-    return {out,routes,choices:JSON.parse(readFileSync(join(ctx,'choices.json'),'utf8')),bytes:(p:string)=>readFileSync(join(out,'public/maven',p)),has:(p:string)=>existsSync(join(out,'public/maven',p))};
+    return {out,routes,choices:sources.some(s=>(s as {type:string}).type!=='maven')?JSON.parse(readFileSync(join(ctx,'choices.json'),'utf8')):{},bytes:(p:string)=>readFileSync(join(out,'public/maven',p)),has:(p:string)=>existsSync(join(out,'public/maven',p))};
   }
-  return {a,hits,make,releases,special,names,build,main:origin('r1',mainName),extra:origin('r1',extraName),dir};
+  return {a,authors,hits,make,releases,special,names,build,main:origin('r1',mainName),extra:origin('r1',extraName),dir};
 }
 async function fixture(run:(ctx:ReturnType<typeof setup>)=>Promise<void>){
   const dir=mkdtempSync(join(tmpdir(),'hub-platform-build-'));try{await run(setup(dir));}finally{rmSync(dir,{recursive:true,force:true});}
@@ -88,12 +89,22 @@ test('reactivated attachment names require fresh author evidence even after plat
   const again=await build('after-activation',sources,restored.choices);expect(again.routes).toContain(author+path);
   a.failures.set(path,503);await expect(build('unknown',sources,restored.choices)).rejects.toThrow('503');expect(existsSync(join(dir,'unknown'))).toBe(false);
 }));
-test('same-version ties do not depend on digest or order, and do not suppress a unique attachment',()=>fixture(async({build,names,make,releases,main,extra})=>{
-  const active=await build('active');const duplicate=make('r2');duplicate.files.pop();releases.set('r2',duplicate);names.unshift('r2');
-  const tied=await build('tied');expect(tied.routes).toEqual([extra]);expect(tied.has(first+'.pom')).toBe(false);
-  expect((await build('historical',[mr],active.choices)).routes.sort()).toEqual([extra,main].sort());
-  names.splice(names.indexOf('r1'),1);const changed=await build('changed',[mr],active.choices);
-  expect(changed.routes).toEqual([duplicate.files[0].url]);expect(changed.has(first+suffix+'.sha1')).toBe(false);
+test('first eligible file wins over history and later duplicates each warn',()=>fixture(async({build,names,make,releases,main,extra})=>{
+  const active=await build('active');
+  for(const id of ['r2','r3']){
+    const release=make(id);release.files.pop();releases.set(id,release);names.unshift(id);
+  }
+  const warnings:string[]=[],warn=console.warn;
+  try{
+    console.warn=(message:string)=>{warnings.push(message);};
+    const site=await build('duplicates',[mr],active.choices);
+    expect(site.routes.sort()).toEqual([releases.get('r3')!.files[0].url,extra].sort());
+    expect(site.routes).not.toContain(main);expect(site.has(first+'.pom')).toBe(true);
+    expect(warnings).toHaveLength(2);
+    for(const [i,id] of ['r2','r1'].entries()){
+      expect(warnings[i]).toContain(first+'.jar');expect(warnings[i]).toContain('r3');expect(warnings[i]).toContain(id);
+    }
+  }finally{console.warn=warn;}
 }));
 test('applicable module facts are checked on platform fallback, never unselected byte claims',()=>fixture(async({a,build,releases,dir})=>{
   const release=releases.get('r1')!;release.files[0].hashes.sha1='0'.repeat(40);
@@ -133,3 +144,19 @@ test('thin metadata omits genuinely absent fields and rejects non-XML text',()=>
   expect(pom({})).not.toMatch(/<name>|<description>|dependencies|loaders/);expect(pom({name:'Name'})).toContain('<name>Name</name>');
   expect(pom({name:'Name'})).not.toContain('<description>');expect(()=>pom({description:'invalid\u0001'})).toThrow('Invalid XML');
 });
+
+test('multiple Maven roots keep the first duplicate and fill missing files from the next root',()=>fixture(async({build,authors})=>{
+  const primary='https://first.example/repo/';
+  const firstAuthor=authorFixture();firstAuthor.files.delete(first+'-runtime.jar');
+  authors.set(primary,firstAuthor);
+  const site=await build('two-roots',[{type:'maven',root:primary},maven]);
+  expect(site.routes).toContain(primary+first+'.jar');
+  expect(site.routes).not.toContain(author+first+'.jar');
+  expect(site.routes).toContain(author+first+'-runtime.jar');
+}));
+
+test('failed platform GET reports its URL, HTTP status and upstream explanation',()=>fixture(async({build,special,main})=>{
+  special.set(main,()=>new Response('<Message>Invalid source configuration provided.</Message>',{status:400,headers:{'Content-Type':'application/xml'}}));
+  await expect(build('bad-upstream')).rejects.toThrow('Upstream GET '+main+' for '+first+'.jar returned HTTP 400:');
+  await expect(build('upstream-detail')).rejects.toThrow('Invalid source configuration provided.');
+}));

@@ -72,6 +72,8 @@ curl.exe -I "$hub/maven/settingdust/preloading_tricks/PreloadingTricks/3.7.3/Pre
 
 单作者登记沿用原构建命令：生成器读取坐标下的版本索引，检查主包、作者描述、`.module` 引用和标准 `sources` 附件。平台登记改用[平台候选构建与本地验收](docs/plans/platform-local-acceptance.md)中的命令；Modrinth 和 CurseForge 通过各自的 API 发现文件，不作为 Maven 仓库扫描。使用者仍只配置 Firebase 的 `/maven/`，JAR 从获准原站下载。
 
+生产仍沿用现有构建入口。平台候选按发现顺序为每个 Maven 路径选取第一个合格文件，后续每个同路径合格文件各产生一条警告。
+
 ### 本地生成（不会发布）
 
 ```powershell
@@ -88,9 +90,9 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 
 右栏默认 Gradle Kotlin，可切换 Maven 并复制当前片段。首页和分组页提供仓库地址，项目页提供选中固定版本的依赖，版本页提供两者。片段使用当前站点地址；本机预览时不会指向正式站。没有主 JAR 时只给仓库配置与文件入口。没有已发布 release 标记时，项目侧栏标出按稳定顺序选中的固定版本，不将它当作最新版。
 
-[项目登记表](mappings/projects.json) 与[旧版逐文件示例](mappings/preloading-tricks.json) 是两种输入：前者自动发现版本；后者固定 `3.7.3` 的两个描述和六个 JAR，可用同一条命令打包。建议使用不可变的作者内容；否则构建后原站换字节，客户端严格校验会失败。构建需要可达的作者 HTTPS 源；若网络要求代理，请按本机政策配置进程环境，勿将代理凭据写入 Git。
+[项目登记表](mappings/projects.json) 登记坐标和来源。构建合并各 Maven 索引列出的版本，同一路径按登记顺序优先取作者仓库中的文件。
 
-版本发现以作者索引为准，不扫描或猜测历史目录。标准 `maven-metadata.xml` 确认缺失时才尝试同一坐标下的 `maven-metadata-local.xml`；限流或超时不能触发回退。示例所固定提交的后者列出 `3.7.4`，没有列出 `3.7.3`，v2 实际构建了索引中的 `3.7.4`，生成主包、`sources` 和四个 `platform-*` 的直跳规则，而非把旧 v1 的 `3.7.3` 算作自动发现。
+版本发现以作者索引为准，不扫描或猜测历史目录。标准 `maven-metadata.xml` 确认缺失时才尝试同一坐标下的 `maven-metadata-local.xml`；限流或超时不能触发回退。
 固定提交不会随作者分支更新。若要下次生成时发现新发布，应登记经审查、索引会更新且已发布文件保持不变的仓库根；不要为了跟踪新版而跳过字节校验。
 
 清单 v1 只允许 `version`、`approvedRoots` 和 `files`。`approvedRoots` 是 Git 中经单独核对的许可范围（包含尾部 `/`），每条 `files` 只含 `path` 和 `url`：前者是 `/maven/` 下的精确 Maven 文件路径，后者是根范围内同扩展名的匿名 HTTPS 文件。**允许范围本身是信任边界**：审查其变更与文件可分发权限，不把未审 PR 直接作为发布输入。禁止通配、凭据、查询、片段、重定向和本地文件输入；同一路径、大小写或目录冲突会在取源前报错。
@@ -98,7 +100,7 @@ try { firebase emulators:start --only hosting --project demo-static-maven-hub } 
 - **构建时**：只为清单中的文件获取完整 `200` 表示。JAR 流式计算摘要、检查常规单卷 ZIP 头尾（不支持 ZIP64），从不落盘。POM 仅支持 UTF-8、`project` 根、无 DTD；拒绝会引入额外仓库的 `repositories` 和 `pluginRepositories`，包括 profile 中的声明，但不限制主页、许可证和 SCM 链接。这是试点输入检查，而非完整 Maven 模型验证。Gradle 描述仅支持 UTF-8 GMM 1.1；单个描述上限 8 MiB，按作者字节原样保存，不重写变体。
 - 每个已选文件提供 `.sha1`（供 Maven `-C` 等客户端使用）与 `.sha256`。只探测同一作者 URL 的这两种摘要文件；只有 `404` 或 `410` 才按实际字节补算。摘要冲突、读取失败、限流、非文件错误页或不完整响应均不生成版本。GMM 的每个文件引用必须是安全相对路径且命中本版显式映射的 JAR；拒绝外站、查询、片段、未映射文件、`component.url` 或变体 `available-at` 跳转。所声明的 `size`、MD5、SHA-1/256/512 均须与实物一致。
 - **产物**：新目录包含 `firebase.json` 和 `public/`；后者含首页、浏览深链接、同源样式/脚本、通用 `404.html`，以及原 `/maven/` 下的已选描述、项目版本索引（v2）及摘要，不含 JAR。输出目录必须不存在，其父目录须已存在；构建在临时同级目录进行，输入或取源验证失败时清理，不覆盖上一个版本。
-- **生效与撤销**：修改 Git、生成新目录、甚至发布失败，都不会切换当前有效版本。v2 从 `projects` 移除项目（全部撤下用 `projects: []`）；v1 移除对应文件。重新生成完整包，只有新 Hosting 发布成功且生效后，旧地址才应为 `404`。回退前逐文件检查，禁止恢复已停用 URL。
+- **生效与撤销**：v2 从 `projects` 移除项目（全部撤下用 `projects: []`），v1 移除对应文件。重新生成完整包并发布，待新 Hosting 版本生效后，旧地址才应为 `404`。若发布请求已发出但回执缺失，记录为结果未知，核对 Hosting 当前生效版本。
 
 ### 生成可核对的候选包（不部署）
 
@@ -125,6 +127,6 @@ bun run scripts/candidate.ts verify $candidate
 
 **缓存是上线阻断项。** 全路径使用 `glob: "**"` 配置 `Cache-Control: no-store, max-age=0`。Firebase CLI 15.37.0 模拟器中静态 `200` 与自定义 `404` 收到该头，临时 `302` 不带 `Cache-Control` 或 `Expires`，未声明新鲜期。这不是线上 CDN 证据。候选环境必须检查客户端/代理实收响应头，并用带持久 HTTP 缓存的普通客户端或代理先读启用版，再切换停用版：同 URL、不清缓存、不强制刷新，重试 JAR、描述、摘要均须 `404`，无旧字节、无 `Location`、原站零命中。已下载到 Maven/Gradle 本地离线仓库的副本不属于 HTTP 缓存撤销范围。未证实不会复用旧响应就不上线。
 
-部署、账单配置、GitHub Actions 发布凭据和真实候选环境均不在本次本地构建授权内。上线另需核实目标账户免费额度、超限不会自动计费、变更和回退权限，并在候选环境从空缓存只配置 Firebase 仓库运行真实 Maven/Gradle；受控原站或本地模拟器不能替代这一步。
+部署、账单配置、GitHub Actions 发布凭据和真实候选环境均不在本次本地构建授权内。上线另需核实目标账户免费额度、超限不会自动计费及发布权限，并在候选环境从空缓存只配置 Firebase 仓库运行真实 Maven/Gradle；受控原站或本地模拟器不能替代这一步。
 
 继续阅读：[产品需求](docs/prd/maven-repository.md)、[规格与验收](docs/specs/maven-repository.md)、[实施计划](docs/plans/implementation.md)、[托管提案](docs/proposals/free-hosting.md)。

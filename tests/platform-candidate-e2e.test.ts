@@ -141,13 +141,13 @@ test('digest disagreement, unread CF page and temporary author failure cannot de
     const r=run(kind,s);expect(r.hits(hit,method)).toBeGreaterThan(0);assert.notEqual(r.result.code,0);expect(existsSync(r.out)).toBe(false);
   }
 },240_000);
-test('separate real CLI processes: only activated A wins over unpublished B; revocation removes A',async()=>{
+test('separate real CLI processes: current candidate order wins over activation history; revocation removes A',async()=>{
   const a=run('dual',{mrEmpty:true}), pa=await unpack(a);await routes(pa,{'.jar':cfJar});expect(readdirSync(a.state)).toEqual([]);
   const activation=join(a.state,site+'.activation.json'), record=JSON.stringify({version:1,site,release:'release-a',archiveSha256:pa.tarHash,selectionsSha256:hash('sha256',readFileSync(join(a.out,'selections.json')))});
   writeFileSync(activation,record);
   const stale=run('dual',{mrEmpty:true,badCF:true},a);expect(stale.hits(cfJar)).toBeGreaterThan(0);assert.notEqual(stale.result.code,0);expect(existsSync(stale.out)).toBe(false);
   const b=await unpack(run('dual',{permission:false},a));await routes(b,{'.jar':primary,'-debug-symbols.jar':attachment});
-  const c=await unpack(run('dual',{},a));await routes(c,{'.jar':cfJar,'-debug-symbols.jar':attachment});
+  const c=await unpack(run('dual',{},a));await routes(c,{'.jar':primary,'-debug-symbols.jar':attachment});
   const revoked=await unpack(run('dual',{mrEmpty:true,permission:false},a));await routes(revoked,{});expect(readFileSync(activation,'utf8')).toBe(record);
 },240_000);
 test('after B activates a restored author attachment, C probes the author again without a current platform listing',async()=>{
