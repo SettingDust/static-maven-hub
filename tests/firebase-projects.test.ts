@@ -116,3 +116,17 @@ test('project registration rejects per-file knobs and unsupported sources before
     expect(a.hits).toHaveLength(0);expect(readdirSync(temp)).toEqual(['projects.json']);
   }
 }));
+
+test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({a,temp,build})=>{
+  const path=first+'.jar';
+  const updateChecksum=()=>a.files.set(path+'.sha256',Buffer.from(createHash('sha256').update(a.files.get(path)!).digest('hex')));
+  const old=process.env.HUB_JAR_DIGEST_CACHE;
+  try{
+    process.env.HUB_JAR_DIGEST_CACHE=join(temp,'digests.json');
+    updateChecksum();await build('cold');expect(a.hits).toContain('GET '+path);
+    a.hits.length=0;await build('warm');expect(a.hits).not.toContain('GET '+path);
+    expect(a.hits).toContain('GET '+path+'.sha256');
+    a.files.set(path,a.variant);a.files.delete(path+'.sha1');updateChecksum();
+    a.hits.length=0;await build('changed');expect(a.hits).toContain('GET '+path);
+  }finally{if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
+}));

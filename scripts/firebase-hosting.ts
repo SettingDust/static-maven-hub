@@ -70,16 +70,21 @@ type Facts = {size:number, digests:Record<string,string>, checked:string[], modu
 function get(url:string, send:typeof fetch) {
   return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
 }
-async function verifySidecar(entry:Entry, alg:string, actual:string, send:typeof fetch) {
+async function readSidecar(entry:Entry, alg:string, send:typeof fetch) {
   const res=await get(entry.url+'.'+alg,send);
-  if ([404,410].includes(res.status)) {await res.body?.cancel(); return false;}
+  if ([404,410].includes(res.status)) {await res.body?.cancel(); return undefined;}
   if (res.status!==200 || !res.body || res.headers.has('content-range')) {await res.body?.cancel(); throw Error(`Cannot verify ${entry.path}.${alg}: HTTP ${res.status}`);}
   const chunks:Uint8Array[]=[];let size=0;
   for await (const chunk of res.body) {size+=chunk.length;if(size>2048)throw Error('Oversized source checksum');chunks.push(chunk);}
   const text=new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks)).trim();
   const [digest, label, ...extra]=text.split(/\s+/);
-  if(digest.toLowerCase()!==actual || extra.length || (label && label.replace(/^\*/,'')!==new URL(entry.url).pathname.split('/').at(-1))) throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
-  return true;
+  if(!new RegExp(`^[a-f0-9]{${alg==='sha256'?64:40}}$`,'i').test(digest) || extra.length || (label && label.replace(/^\*/,'')!==new URL(entry.url).pathname.split('/').at(-1))) throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
+  return digest.toLowerCase();
+}
+async function verifySidecar(entry:Entry,alg:string,actual:string,send:typeof fetch){
+  const digest=await readSidecar(entry,alg,send);
+  if(digest && digest!==actual)throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
+  return !!digest;
 }
 // Reject common error documents rather than publishing them as descriptors.
 // The pilot accepts UTF-8 POM XML (no DTD), plus Gradle GMM 1.1.
@@ -121,8 +126,28 @@ async function responseDetail(res:Response){
 
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
-async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile){
+type CachedJar=Pick<Facts,'size'|'digests'>;
+async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile,previous?:CachedJar){
   const jar = entry.path.endsWith('.jar');
+  const expected:Record<string,string>={...platform?.hashes};
+  if(jar && !platform){
+    for(const alg of ['sha256','sha1']){
+      const digest=await readSidecar(entry,alg,send);if(digest)expected[alg]=digest;
+    }
+  }
+  const identity=expected.sha512?'sha512':'sha256';
+  if(jar && previous && expected[identity] && previous.digests?.[identity]===expected[identity] &&
+     algorithms.every(alg=>new RegExp(`^[0-9a-f]{${{md5:32,sha1:40,sha256:64,sha512:128}[alg]}}$`).test(previous.digests[alg])) &&
+     Number.isSafeInteger(previous.size) && previous.size>0 && (platform?.size===undefined || previous.size===platform.size) &&
+     Object.entries(expected).every(([alg,digest])=>previous.digests[alg]===digest)){
+    const head=await send(entry.url,{method:'HEAD',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
+    await head.body?.cancel();
+    if(head.status===200 && !head.headers.has('content-range') && (!head.headers.has('content-length') || head.headers.get('content-length')===String(previous.size))){
+      const path=join(pub,'maven',entry.path);mkdirSync(dirname(path),{recursive:true});
+      for(const alg of ['sha1','sha256'])writeFileSync(path+'.'+alg,previous.digests[alg]+'\n',{flag:'wx'});
+      return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
+    }
+  }
   const res = await get(entry.url,send);
   if(res.status!==200)throw Error('Upstream GET '+entry.url+' for '+entry.path+' returned HTTP '+res.status+': '+await responseDetail(res));
   if (res.headers.has('content-range') || (res.headers.get('content-encoding')||'identity').toLowerCase()!=='identity' || !res.body) {
@@ -156,15 +181,15 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
         if(v.files===undefined)return []; if(!Array.isArray(v.files))throw Error('Invalid Gradle files');return v.files;});}
     writeFileSync(path,bytes);
   }
-  if(platform){
-    if(platform.size!==undefined && platform.size!==size)throw Error('Platform size mismatch: '+entry.path);
-    for(const [alg,digest] of Object.entries(platform.hashes)){
+  if(platform || jar){
+    if(platform?.size!==undefined && platform.size!==size)throw Error('Platform size mismatch: '+entry.path);
+    for(const [alg,digest] of Object.entries(expected)){
       if(!Object.hasOwn(info.digests,alg) || digest.toLowerCase()!==info.digests[alg])throw Error(`Platform ${alg} mismatch: ${entry.path}`);
       info.checked.push(alg);
     }
   }
   for(const alg of ['sha1','sha256']){
-    if(!platform && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
+    if(!jar && !platform && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
     writeFileSync(path+'.'+alg,info.digests[alg]+'\n',{flag:'wx'});
   }
   return info;
@@ -196,9 +221,24 @@ export async function generateHosting(manifestPath: string, output: string, send
       if(project)delete project.choices[path];
       for(const suffix of ['', '.sha1', '.sha256'])rmSync(join(pub,'maven',path+suffix),{force:true});
     }
-    for(const entry of files){
-      try{facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));}
-      catch(error){if(!warnOnError && !sourceAttachment(entry.path))throw error;omit(entry.path,error);}
+    const cachePath=process.env.HUB_JAR_DIGEST_CACHE;
+    let previous:Record<string,CachedJar>={};
+    if(cachePath && hasEntry(cachePath)){
+      try{previous=JSON.parse(readFileSync(cachePath,'utf8'))??{};}catch{releaseWarning('Ignoring unreadable JAR digest cache');}
+    }
+    const next:Record<string,CachedJar>={};
+    for(let start=0;start<files.length;start+=4){
+      const batch=files.slice(start,start+4);
+      const results=await Promise.allSettled(batch.map(entry=>materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url])));
+      for(const [i,result] of results.entries()){
+        const entry=batch[i];
+        if(result.status==='rejected'){
+          if(!warnOnError && !sourceAttachment(entry.path))throw result.reason;
+          omit(entry.path,result.reason);continue;
+        }
+        facts.set(entry.path,result.value);
+        if(entry.path.endsWith('.jar'))next[entry.url]={size:result.value.size,digests:result.value.digests};
+      }
     }
     for (const [module,info] of facts) for (const ref of info.refs||[]) {
       if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar')){
@@ -262,6 +302,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     writeFileSync(join(staging,'firebase.json'),JSON.stringify(config,null,2)+'\n');
     if(hasEntry(dir)) throw Error('Output already exists');
     if(project?.hasPlatforms)writePlatformSelections(project.choices);
+    if(cachePath)writeFileSync(cachePath,JSON.stringify(next));
     renameSync(staging,dir);
     return dir;
   } catch(e) { rmSync(staging,{recursive:true,force:true}); throw e; }

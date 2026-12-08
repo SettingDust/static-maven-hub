@@ -41,12 +41,20 @@ jobs:
         with:
           bun-version: 1.4.2
           no-cache: true
+      - name: Restore verified JAR digests
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/jar-digests.json
+          key: jar-digests-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: jar-digests-v1-
       - name: Build and verify deployable bytes
         id: candidate
         continue-on-error: true
         if: steps.bun.outcome == 'success'
         env:
           HUB_WARN_ON_ERROR: '1'
+          HUB_JAR_DIGEST_CACHE: ${{ runner.temp }}/jar-digests.json
         working-directory: source
         shell: bash
         run: |
