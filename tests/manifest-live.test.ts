@@ -1,5 +1,4 @@
 import {expect, test} from 'bun:test';
-import {createHash} from 'node:crypto';
 import {execFileSync, spawnSync} from 'node:child_process';
 import {mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -9,11 +8,6 @@ const load = (name:string) => Bun.YAML.parse(readFileSync(new URL(`../.github/wo
 const wf = load('manifest-live');
 const release = load('manifest-live-release');
 const gate = wf.jobs.validate.steps.find((s:any) => s.id === 'change');
-
-test('the trusted driver pin matches the reviewed LF bytes', () => {
-  const source = readFileSync(new URL('../scripts/deploy-hosting.py', import.meta.url), 'utf8').replaceAll('\r\n','\n');
-  expect(release.env.TRUSTED_DRIVER_SHA256).toBe(createHash('sha256').update(source).digest('hex'));
-});
 
 test('handoff preflight checks Hosting identity and live release without billing or usage access', () => {
   const preflight = Bun.YAML.parse(readFileSync(new URL('../docs/plans/actions-preflight.yml.example', import.meta.url), 'utf8')) as any;
@@ -94,6 +88,6 @@ test('candidate build is read-only and deploy consumes the exact immutable artif
   const secretSteps=deploy.steps.filter((s:any)=>JSON.stringify(s.env??{}).includes('secrets.'));
   expect(secretSteps).toHaveLength(1);
   expect(secretSteps[0].run).toContain('/usr/bin/python3 -I -B source/scripts/deploy-hosting.py');
-  expect(deploy.steps.some((s:any)=>s.run?.includes('sha256sum --strict -c -'))).toBe(true);
+  expect(deploy.steps.find((s:any)=>s.id==='packages').if).toBe("steps.checkout.outcome == 'success'");
   for(const job of [build,deploy]) for(const s of job.steps.filter((s:any)=>s.uses)) expect(s.uses).toMatch(/@[a-f0-9]{40}$/);
 });

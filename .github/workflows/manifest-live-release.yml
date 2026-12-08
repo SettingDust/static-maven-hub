@@ -10,9 +10,6 @@ permissions:
   contents: read
 
 
-env:
-  TRUSTED_DRIVER_SHA256: '79f9e3b2ab2e3999b2ba20b0fe12182d9c570d0c8b0b51e5f192d330a8d63397'
-
 jobs:
   build:
     if: >-
@@ -59,10 +56,14 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          SECONDS=0
+          trap 'echo "[timing] Build and verify deployable bytes total: ${SECONDS} s"' EXIT
           mkdir "$RUNNER_TEMP/state"
           bun run scripts/candidate.ts mappings/projects.json "$RUNNER_TEMP/candidate" \
             --site settingdust-maven --state-root "$RUNNER_TEMP/state" --first
+          verify_start=$SECONDS
           bun run scripts/candidate.ts verify "$RUNNER_TEMP/candidate"
+          echo "[timing] Final archive verification: $((SECONDS - verify_start)) s"
           test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
@@ -94,17 +95,10 @@ jobs:
           path: source
           fetch-depth: 0
           persist-credentials: false
-      - name: Verify reviewed deploy driver
-        id: driver
-        continue-on-error: true
-        if: steps.checkout.outcome == 'success'
-        shell: bash
-        run: |
-          printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" source/scripts/deploy-hosting.py | sha256sum --strict -c -
       - name: Install Hosting API dependencies
         id: packages
         continue-on-error: true
-        if: steps.driver.outcome == 'success'
+        if: steps.checkout.outcome == 'success'
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests

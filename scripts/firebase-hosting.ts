@@ -196,8 +196,10 @@ export async function generateHosting(manifestPath: string, output: string, send
   const dir=resolve(output);
   if (hasEntry(dir)) throw Error('Output must be a new directory');
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
+  const discoveryStart=performance.now();
   const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
   const files=project?.files??entries(input);
+  console.info(`[timing] Source discovery: ${((performance.now()-discoveryStart)/1000).toFixed(2)} s (${input.projects?.length??0} projects, ${files.length} files)`);
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexes.keys()??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
@@ -224,6 +226,7 @@ export async function generateHosting(manifestPath: string, output: string, send
       try{previous=JSON.parse(readFileSync(cachePath,'utf8'))??{};}catch{releaseWarning('Ignoring unreadable JAR digest cache');}
     }
     const next:Record<string,CachedJar>={};
+    const filesStart=performance.now();
     const results=await parallelMap(files,4,async entry=>{
       try{return await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url]);}
       catch(error){
@@ -231,6 +234,8 @@ export async function generateHosting(manifestPath: string, output: string, send
         omit(entry.path,error);return null;
       }
     });
+    const outputStart=performance.now();
+    console.info(`[timing] File processing: ${((outputStart-filesStart)/1000).toFixed(2)} s`);
     for(const [i,result] of results.entries()){
       if(!result)continue;
       const entry=files[i];facts.set(entry.path,result);
@@ -300,6 +305,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     if(project?.hasPlatforms)writePlatformSelections(project.choices);
     if(cachePath)writeFileSync(cachePath,JSON.stringify(next));
     renameSync(staging,dir);
+    console.info(`[timing] Hosting output: ${((performance.now()-outputStart)/1000).toFixed(2)} s`);
     return dir;
   } catch(e) { rmSync(staging,{recursive:true,force:true}); throw e; }
 }

@@ -158,8 +158,13 @@ export function buildCandidate(input:string, target:string, options?:Activation)
     const selected=options ? {site:options.site,choices:io ? validateChoices(parseObject(regular(join(io,'choices.json')))) : {}} : undefined;
     const stage=mkdtempSync(join(dirname(out),'.hub-candidate-'));
     try {
+      const packStart=performance.now();
       packSite(site,stage,{commit,tools:{bun:Bun.version,git:git('--version').toString().trim(),packager:{source:same?'HEAD':'working-tree',sha256:sha(self)}},input:record(input,manifest)},selected);
-      const m=verifyCandidate(stage); history?.recheck(); absent(); renameSync(stage,out); return m;
+      const verifyStart=performance.now();
+      console.info(`[timing] Archive packaging: ${((verifyStart-packStart)/1000).toFixed(2)} s`);
+      const m=verifyCandidate(stage);
+      console.info(`[timing] Packaged candidate verification: ${((performance.now()-verifyStart)/1000).toFixed(2)} s`);
+      history?.recheck(); absent(); renameSync(stage,out); return m;
     } finally {rmSync(stage,{recursive:true,force:true});}
   } finally {rmSync(source,{recursive:true,force:true});}
 }
