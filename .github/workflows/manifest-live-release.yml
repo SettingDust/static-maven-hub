@@ -27,16 +27,26 @@ jobs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        id: checkout
+        continue-on-error: true
         with:
           ref: ${{ github.sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        id: bun
+        continue-on-error: true
+        if: steps.checkout.outcome == 'success'
         with:
           bun-version: 1.4.2
           no-cache: true
       - name: Build and verify deployable bytes
+        id: candidate
+        continue-on-error: true
+        if: steps.bun.outcome == 'success'
+        env:
+          HUB_WARN_ON_ERROR: '1'
         working-directory: source
         shell: bash
         run: |
@@ -48,40 +58,60 @@ jobs:
           test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
+        continue-on-error: true
+        if: steps.candidate.outcome == 'success'
         with:
           name: hosting-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/candidate/
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Report release warnings
+        if: "!cancelled() && contains(steps.*.outcome, 'failure')"
+        run: echo '::warning::A release step failed. Check its log before treating this run as a verified deployment.'
 
   deploy:
     needs: build
+    if: needs.build.outputs.artifact != ''
     permissions:
       contents: read
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        id: checkout
+        continue-on-error: true
         with:
           ref: ${{ github.sha }}
           path: source
           fetch-depth: 0
           persist-credentials: false
       - name: Verify reviewed deploy driver
+        id: driver
+        continue-on-error: true
+        if: steps.checkout.outcome == 'success'
         shell: bash
         run: |
           printf '%s  %s\n' "$TRUSTED_DRIVER_SHA256" source/scripts/deploy-hosting.py | sha256sum --strict -c -
       - name: Install Hosting API dependencies
+        id: packages
+        continue-on-error: true
+        if: steps.driver.outcome == 'success'
         run: |
           sudo apt-get -q update
           sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        id: download
+        continue-on-error: true
+        if: steps.packages.outcome == 'success'
         with:
           artifact-ids: ${{ needs.build.outputs.artifact }}
           path: ${{ runner.temp }}/candidate
           merge-multiple: true
       - name: Publish the verified archive and verify live
+        id: publish
+        continue-on-error: true
+        if: steps.download.outcome == 'success'
         shell: bash
         env:
           SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
@@ -94,3 +124,6 @@ jobs:
           printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
           unset SERVICE_ACCOUNT
           /usr/bin/python3 -I -B source/scripts/deploy-hosting.py "$RUNNER_TEMP/candidate" source
+      - name: Report release warnings
+        if: "!cancelled() && contains(steps.*.outcome, 'failure')"
+        run: echo '::warning::A release step failed. Check its log before treating this run as a verified deployment.'

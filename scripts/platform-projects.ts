@@ -1,3 +1,4 @@
+import {releaseWarning} from './release-warning';
 import {authorRelease,authorVersions,versionIndex,type Entry,type Helpers} from './author-maven';
 import {mrProjectRef,platformFiles,type PlatformFile} from './platform-api';
 import {readPlatformHistory} from './platform-state';
@@ -38,7 +39,13 @@ export function thinPom(group:string,artifact:string,version:string,file:Platfor
   return Buffer.from('<?xml version="1.0" encoding="UTF-8"?>\n<project xmlns="http://maven.apache.org/POM/4.0.0">\n'+Object.entries(fields).filter(([,v])=>v!==undefined && v.trim()).map(([k,v])=>`  <${k}>${xml(v!)}</${k}>`).join('\n')+'\n</project>\n');
 }
 
-export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
+export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,warnOnError=false){
+  async function discover<T>(description:string,request:Promise<T>,fallback:T):Promise<T>{
+    try{return await request;}catch(error){
+      if(!warnOnError)throw error;
+      releaseWarning(`Skipping ${description}: ${error}`);return fallback;
+    }
+  }
   const projects=registrations(raw,h),hasPlatforms=projects.some(p=>p.platforms.length);
   const history=hasPlatforms?readPlatformHistory():{},choices:Record<string,string>=Object.create(null);
   const files:Entry[]=[],indexes=new Map<string,Buffer>(),descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
@@ -47,19 +54,19 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
     const ga=group.replaceAll('.','/')+'/'+artifact,mixed=platforms.length>0;
     const versions=new Set<string>(), inventories=new Map<string,Set<string>>();
     for(const root of roots){
-      const inventory=new Set(await authorVersions(root,group,artifact,send,h));
+      const inventory=new Set(await discover(root+ga,authorVersions(root,group,artifact,send,h),[]));
       inventories.set(root,inventory);
       for(const version of inventory)versions.add(version);
     }
     const offered=new Map<string,Map<string,PlatformFile[]>>();
-    for(const s of platforms)for(const f of await platformFiles(s,send)){
+    for(const s of platforms)for(const f of await discover(JSON.stringify(s),platformFiles(s,send),[])){
       const identity=JSON.parse(f.id).slice(0,3).join(':');
-      if(!h.safeSegment(f.version) || (f.classifier && !h.safeSegment(f.classifier))){console.warn(`Skipped unsafe platform version or classifier for ${ga} (${identity})`);continue;}
+      if(!h.safeSegment(f.version) || (f.classifier && !h.safeSegment(f.classifier))){releaseWarning(`Skipped unsafe platform version or classifier for ${ga} (${identity})`);continue;}
       const basename=artifact+'-'+f.version+(f.classifier?'-'+f.classifier:'')+'.jar';
       const mavenPath=`public/maven/${ga}/${f.version}/${basename}.sha256`;
       const browsePath='public'+browseVersionUrl(group,artifact,f.version)+'index.html';
       if(!canArchivePath(mavenPath) || !canArchivePath(browsePath)){
-        console.warn(`Skipped unrepresentable archive path for ${ga} (${identity})`);continue;
+        releaseWarning(`Skipped unrepresentable archive path for ${ga} (${identity})`);continue;
       }
       versions.add(f.version);const byName=offered.get(f.version)??new Map<string,PlatformFile[]>();offered.set(f.version,byName);
       const candidates=byName.get(f.classifier)??[];candidates.push(f);byName.set(f.classifier,candidates);
@@ -81,7 +88,8 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
       for(const root of roots){
         if(!mixed && !inventories.get(root)!.has(version))continue;
         const classifiers=new Set([...byName.keys(),...remembered.get(version)??[]]);
-        const a=await authorRelease(root,prefix,stem,[...classifiers],mixed || roots.length>1,send,h);
+        const a=await discover(root+prefix,authorRelease(root,prefix,stem,[...classifiers],mixed || roots.length>1,send,h,warnOnError),null);
+        if(!a)continue;
         for(const f of a.files){
           if(authorPaths.has(f.path))continue;
           files.push(f);authorPaths.add(f.path);
@@ -98,7 +106,7 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers){
         const path=prefix+stem+(classifier?'-'+classifier:'')+'.jar';if(authorPaths.has(path))continue;
         const [chosen,...duplicates]=candidates;
         for(const duplicate of duplicates){
-          console.warn(`Duplicate platform file for ${path}: keeping ${chosen.id}, skipping ${duplicate.id}`);
+          releaseWarning(`Duplicate platform file for ${path}: keeping ${chosen.id}, skipping ${duplicate.id}`);
         }
         files.push({path,url:chosen.url});platform.set(path,chosen);choices[path]=chosen.id;
         reasons.set(path,'按来源及平台列表顺序选择的首个合格文件');

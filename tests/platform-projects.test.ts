@@ -34,12 +34,12 @@ function setup(dir:string){
     }
     throw Error('Unexpected network request: '+url);
   }) as typeof fetch;
-  async function build(name:string,sources:unknown[]=[mr],previous:Record<string,string>={},blockSave=false){
+  async function build(name:string,sources:unknown[]=[mr],previous:Record<string,string>={},blockSave=false,warnOnError=false){
     const ctx=join(dir,'io-'+name),out=join(dir,name),manifest=join(dir,'projects.json');mkdirSync(ctx);
     writeFileSync(manifest,JSON.stringify({version:2,projects:[{coordinate:'org.example:demo',sources}]}));
     writeFileSync(join(ctx,'history.json'),JSON.stringify(previous));if(blockSave)writeFileSync(join(ctx,'choices.json'),'old');
     const restore=process.env.HUB_PLATFORM_IO;process.env.HUB_PLATFORM_IO=ctx;
-    try{await generateHosting(manifest,out,send);}finally{if(restore===undefined)delete process.env.HUB_PLATFORM_IO;else process.env.HUB_PLATFORM_IO=restore;}
+    try{await generateHosting(manifest,out,send,warnOnError);}finally{if(restore===undefined)delete process.env.HUB_PLATFORM_IO;else process.env.HUB_PLATFORM_IO=restore;}
     const routes=(JSON.parse(readFileSync(join(out,'firebase.json'),'utf8')).hosting.redirects as {destination:string}[]).map(r=>r.destination);
     return {out,routes,choices:sources.some(s=>(s as {type:string}).type!=='maven')?JSON.parse(readFileSync(join(ctx,'choices.json'),'utf8')):{},bytes:(p:string)=>readFileSync(join(out,'public/maven',p)),has:(p:string)=>existsSync(join(out,'public/maven',p))};
   }
@@ -168,4 +168,16 @@ test('unavailable or corrupt sources warn and leave the main artifact downloadab
     expect(site.routes).toEqual([main]);expect(site.choices[first+'-sources.jar']).toBeUndefined();
     for(const alg of ['sha1','sha256'])expect(site.has(first+'-sources.jar.'+alg)).toBe(false);
   }
+}));
+
+test('release skips broken main and non-source attachments independently',()=>fixture(async({build,special,main,extra})=>{
+  special.set(main,()=>new Response(null,{status:503}));
+  const partial=await build('broken-main',undefined,{},false,true);
+  expect(partial.routes).toEqual([extra]);expect(partial.has(first+'.pom')).toBe(false);
+  expect(partial.has(first+'.jar.sha256')).toBe(false);expect(partial.choices[first+'.jar']).toBeUndefined();
+  special.set(extra,()=>new Response('broken'));
+  await expect(build('no-files',undefined,{},false,true)).rejects.toThrow('No verified files');
+  special.delete(main);
+  const healthy=await build('broken-variant',undefined,{},false,true);
+  expect(healthy.routes).toEqual([main]);expect(healthy.has(first+suffix+'.sha1')).toBe(false);
 }));

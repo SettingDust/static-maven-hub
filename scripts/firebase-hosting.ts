@@ -1,6 +1,8 @@
+import {releaseWarning} from './release-warning';
 import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import {versionIndex} from './author-maven';
 import {discoverProjects} from './platform-projects';
 import {writePlatformSelections} from './platform-state';
 import type {PlatformFile} from './platform-api';
@@ -168,11 +170,11 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
   return info;
 }
 
-export async function generateHosting(manifestPath: string, output: string, send = fetch): Promise<string> {
+export async function generateHosting(manifestPath: string, output: string, send = fetch, warnOnError = false): Promise<string> {
   const dir=resolve(output);
   if (hasEntry(dir)) throw Error('Output must be a new directory');
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
-  const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar}):null;
+  const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
   const files=project?.files??entries(input);
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexes.keys()??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
@@ -189,25 +191,24 @@ export async function generateHosting(manifestPath: string, output: string, send
       return parts.at(-1)===`${parts.at(-3)}-${parts.at(-2)}-sources.jar`;
     }
     function omit(path:string,error:unknown){
-      console.warn(`Skipping ${path}: ${error instanceof Error?error.message:String(error)}`);
+      releaseWarning(`Skipping ${path}: ${error instanceof Error?error.message:String(error)}`);
       omitted.add(path);facts.delete(path);
       if(project)delete project.choices[path];
       for(const suffix of ['', '.sha1', '.sha256'])rmSync(join(pub,'maven',path+suffix),{force:true});
     }
     for(const entry of files){
       try{facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));}
-      catch(error){if(!sourceAttachment(entry.path))throw error;omit(entry.path,error);}
-    }
-    for (const [path,bytes] of project?.indexes??[]) {
-      const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
-      for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
+      catch(error){if(!warnOnError && !sourceAttachment(entry.path))throw error;omit(entry.path,error);}
     }
     for (const [module,info] of facts) for (const ref of info.refs||[]) {
-      if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar'))throw Error(`Unsafe Gradle JAR reference: ${module}`);
+      if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar')){
+        if(!warnOnError)throw Error(`Unsafe Gradle JAR reference: ${module}`);
+        omit(module,'unsafe Gradle JAR reference');break;
+      }
       const target=module.slice(0,module.lastIndexOf('/')+1)+ref.url;
       if(omitted.has(target))continue;
       const selected=facts.get(target);
-      if(!selected && sourceAttachment(target)){omit(target,'source attachment unavailable');continue;}
+      if(!selected && (warnOnError || sourceAttachment(target))){omit(module,'unavailable JAR: '+ref.url);break;}
       if(!selected)throw Error(`Unmapped Gradle JAR: ${ref.url}`);
       try{
         if(ref.size!==undefined && ref.size!==selected.size)throw Error(`Gradle file size mismatch: ${ref.url}`);
@@ -215,11 +216,11 @@ export async function generateHosting(manifestPath: string, output: string, send
           if(typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg])throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
           const sources=selected.moduleChecks[alg]??=[];if(!sources.includes(module))sources.push(module);
         }
-      }catch(error){if(!sourceAttachment(target))throw error;omit(target,error);}
+      }catch(error){if(!warnOnError && !sourceAttachment(target))throw error;omit(target,error);}
     }
     for(const [path,info] of facts){
       const prefix=path.slice(0,path.lastIndexOf('/')+1);
-      if(info.refs?.some(ref=>omitted.has(prefix+ref.url)))omit(path,'references an omitted source attachment');
+      if(info.refs?.some(ref=>omitted.has(prefix+ref.url)))omit(path,'references an omitted artifact');
     }
     const included=files.filter(entry=>facts.has(entry.path));
     const published:PublishedFile[]=included.map(entry=>{
@@ -228,10 +229,30 @@ export async function generateHosting(manifestPath: string, output: string, send
         source:new URL(entry.url).host,reason:project?.reasons.get(entry.path)??'逐文件清单显式映射'};
     });
     for(const [path,bytes] of project?.generated??[]){
+      if(warnOnError && omitted.has(path.slice(0,-4)+'.jar'))continue;
       const dest=join(pub,'maven',path);mkdirSync(dirname(dest),{recursive:true});writeFileSync(dest,bytes,{flag:'wx'});
       const sum=(alg:string)=>createHash(alg).update(bytes).digest('hex'),sha1=sum('sha1'),sha256=sum('sha256');
       writeFileSync(dest+'.sha1',sha1+'\n',{flag:'wx'});writeFileSync(dest+'.sha256',sha256+'\n',{flag:'wx'});
       published.push({path,size:bytes.length,sha1,sha256,checked:[],source:'仓库生成',reason:'仅平台来源的薄 POM'});
+    }
+    if(warnOnError && project){
+      if(!published.length && input.projects.length)throw Error('No verified files remain to deploy');
+      const versions=new Map<string,Set<string>>();
+      for(const file of published){
+        const parts=file.path.split('/');parts.pop();const version=parts.pop()!;
+        const key=parts.join('/')+'/maven-metadata.xml';
+        const visible=versions.get(key)??new Set<string>();visible.add(version);versions.set(key,visible);
+      }
+      for(const key of project.indexes.keys()){
+        const visible=versions.get(key);
+        if(!visible){project.indexes.delete(key);continue;}
+        const parts=key.split('/');parts.pop();const artifact=parts.pop()!;
+        project.indexes.set(key,versionIndex(parts.join('.'),artifact,visible));
+      }
+    }
+    for (const [path,bytes] of project?.indexes??[]) {
+      const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
+      for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
     }
     writeBrowse(pub,published,project?.indexes);
     const redirects=included.filter(f=>f.path.endsWith('.jar')).map(f=>({
@@ -248,6 +269,6 @@ export async function generateHosting(manifestPath: string, output: string, send
 
 if (import.meta.main) {
   const [manifest, output, ...extra] = Bun.argv.slice(2);
-  if (!manifest || !output || extra.length) throw Error('Usage: bun run scripts/firebase-hosting.ts MANIFEST NEW_DIRECTORY');
-  console.log(await generateHosting(manifest,output));
+  if (!manifest || !output || (extra.length && !(extra.length===1 && extra[0]==='--warn-on-error'))) throw Error('Usage: bun run scripts/firebase-hosting.ts MANIFEST NEW_DIRECTORY');
+  console.log(await generateHosting(manifest,output,fetch,extra.length===1));
 }

@@ -1,3 +1,4 @@
+import {releaseWarning} from './release-warning';
 // Project registration is deliberately separate from the v1 release manifest.
 // Only this adapter performs discovery. It never buffers or probes a JAR body.
 import {createHash} from 'node:crypto';
@@ -84,7 +85,7 @@ export async function authorVersions(root:string,group:string,artifact:string,se
 
 // For mixed registrations, prove existence at each concrete author path,
 // including versions and attachment names learned only from the platform.
-export async function authorRelease(root:string,base:string,stem:string,classifiers:string[],mixed:boolean,send:typeof fetch,h:Helpers){
+export async function authorRelease(root:string,base:string,stem:string,classifiers:string[],mixed:boolean,send:typeof fetch,h:Helpers,warnOnError=false){
   const files:Entry[]=[],descriptors=new Map<string,Buffer>(),reasons=new Map<string,string>();
   const add=(name:string,why:string,b?:Buffer)=>{
     const path=base+name,url=root+path;files.push({path,url});reasons.set(path,why);if(b)descriptors.set(url,b);
@@ -114,8 +115,8 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
       try{
         const r=await request(root+base+name,'HEAD',send,true);if(!r)continue;await r.body?.cancel();
       }catch(error){
-        if(name!==sources)throw error;
-        console.warn(`Skipping source attachment at ${root+base+name}: ${error}`);continue;
+        if(!warnOnError && name!==sources)throw error;
+        releaseWarning(`Skipping artifact at ${root+base+name}: ${error}`);continue;
       }
     }
     add(name,why);

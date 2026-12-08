@@ -154,7 +154,7 @@ export function buildCandidate(input:string, target:string, options?:Activation)
     const history=options && activeHistory(options,root,out);
     const io=history && platform ? join(source,'.platform-io') : undefined;
     if (io && history) {mkdirSync(io,{mode:0o700});writeFileSync(join(io,'history.json'),JSON.stringify(history.choices),{flag:'wx',mode:0o600});}
-    execFileSync(process.execPath,['run','scripts/firebase-hosting.ts',input,site],{cwd:source,stdio:'inherit',env:childEnvironment(io)});
+    execFileSync(process.execPath,['run','scripts/firebase-hosting.ts',input,site,...(process.env.HUB_WARN_ON_ERROR==='1'?['--warn-on-error']:[])],{cwd:source,stdio:'inherit',env:childEnvironment(io)});
     const selected=options ? {site:options.site,choices:io ? validateChoices(parseObject(regular(join(io,'choices.json')))) : {}} : undefined;
     const stage=mkdtempSync(join(dirname(out),'.hub-candidate-'));
     try {
