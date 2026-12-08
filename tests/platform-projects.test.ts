@@ -160,3 +160,12 @@ test('failed platform GET reports its URL, HTTP status and upstream explanation'
   await expect(build('bad-upstream')).rejects.toThrow('Upstream GET '+main+' for '+first+'.jar returned HTTP 400:');
   await expect(build('upstream-detail')).rejects.toThrow('Invalid source configuration provided.');
 }));
+
+test('unavailable or corrupt sources warn and leave the main artifact downloadable',()=>fixture(async({build,main,releases,special})=>{
+  const attachment=releases.get('r1')!.files[1];attachment.filename='demo-1.0-sources.jar';
+  for(const [name,reply] of [['http',()=>new Response(null,{status:400})],['network',()=>{throw Error('timeout');}],['invalid',()=>new Response('bad jar')]] as const){
+    special.set(attachment.url,reply);const site=await build(name);
+    expect(site.routes).toEqual([main]);expect(site.choices[first+'-sources.jar']).toBeUndefined();
+    for(const alg of ['sha1','sha256'])expect(site.has(first+'-sources.jar.'+alg)).toBe(false);
+  }
+}));

@@ -73,13 +73,17 @@ test('one project registration discovers version additions, late sources and onl
   }
 }));
 
-test('429 or server failure never removes a published attachment; only confirmed absence can omit it',()=>fixture(async({a,manifest,registration,temp,build,redirects})=>{
+test('source probe errors omit the attachment while metadata errors still abort',()=>fixture(async({a,manifest,registration,temp,build,redirects})=>{
   a.grow();const active=await build('active'), sources=first+'-sources.jar', old=redirects(active);
   expect(old).toContain(root+sources);
-  for(const [path,status] of [[sources,429],[sources,503],[first+'.module',429],[metadataPath,503]] as const){
+  for(const [path,status] of [[first+'.module',429],[metadataPath,503]] as const){
     a.failures.set(path,status);const before=a.hits.length;
     await expect(build('failed')).rejects.toThrow();expect(a.hits.slice(before).some(h=>h.endsWith(' '+path))).toBe(true);
     expect(redirects(active)).toEqual(old);expect(readdirSync(temp).sort()).toEqual(['active','projects.json']);a.failures.clear();
+  }
+  for(const status of [429,503]){
+    a.failures.set(sources,status);const partial=await build('source-warning-'+status);
+    expect(redirects(partial)).toEqual(old.filter(u=>u!==root+sources));
   }
   a.failures.set(sources,410);const smaller=await build('without-sources');
   expect(redirects(smaller)).toEqual(old.filter(u=>u!==root+sources));expect(readFileSync(manifest)).toEqual(registration);

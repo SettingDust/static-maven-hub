@@ -111,7 +111,12 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
   for(const c of classifiers){const name=stem+(c?'-'+c:'')+'.jar';if(!jars.has(name))jars.set(name,'已确认作者提供同名附件');}
   for(const [name,why] of jars){
     if(mixed || (name===sources && probeSources)){
-      const r=await request(root+base+name,'HEAD',send,true);if(!r)continue;await r.body?.cancel();
+      try{
+        const r=await request(root+base+name,'HEAD',send,true);if(!r)continue;await r.body?.cancel();
+      }catch(error){
+        if(name!==sources)throw error;
+        console.warn(`Skipping source attachment at ${root+base+name}: ${error}`);continue;
+      }
     }
     add(name,why);
   }

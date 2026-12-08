@@ -183,21 +183,46 @@ export async function generateHosting(manifestPath: string, output: string, send
     const pub=join(staging,'public'); mkdirSync(pub);
     writeFileSync(join(pub,'404.html'),'<!doctype html><html lang="en"><meta charset="utf-8"><title>404 · Static Maven Hub</title><main><h1>404 · Resource not found</h1><a href="/">Browse the Maven catalog</a></main></html>\n');
     const facts=new Map<string,Facts>();
-    for (const entry of files) facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));
+    const omitted=new Set<string>();
+    function sourceAttachment(path:string){
+      const parts=path.split('/');
+      return parts.at(-1)===`${parts.at(-3)}-${parts.at(-2)}-sources.jar`;
+    }
+    function omit(path:string,error:unknown){
+      console.warn(`Skipping ${path}: ${error instanceof Error?error.message:String(error)}`);
+      omitted.add(path);facts.delete(path);
+      if(project)delete project.choices[path];
+      for(const suffix of ['', '.sha1', '.sha256'])rmSync(join(pub,'maven',path+suffix),{force:true});
+    }
+    for(const entry of files){
+      try{facts.set(entry.path,await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path)));}
+      catch(error){if(!sourceAttachment(entry.path))throw error;omit(entry.path,error);}
+    }
     for (const [path,bytes] of project?.indexes??[]) {
       const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
       for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
     }
     for (const [module,info] of facts) for (const ref of info.refs||[]) {
       if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar'))throw Error(`Unsafe Gradle JAR reference: ${module}`);
-      const selected=facts.get(module.slice(0,module.lastIndexOf('/')+1)+ref.url); if(!selected)throw Error(`Unmapped Gradle JAR: ${ref.url}`);
-      if(ref.size!==undefined && ref.size!==selected.size)throw Error(`Gradle file size mismatch: ${ref.url}`);
-      for(const alg of algorithms) if(ref[alg]!==undefined){
-        if(typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg])throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
-        const sources=selected.moduleChecks[alg]??=[];if(!sources.includes(module))sources.push(module);
-      }
+      const target=module.slice(0,module.lastIndexOf('/')+1)+ref.url;
+      if(omitted.has(target))continue;
+      const selected=facts.get(target);
+      if(!selected && sourceAttachment(target)){omit(target,'source attachment unavailable');continue;}
+      if(!selected)throw Error(`Unmapped Gradle JAR: ${ref.url}`);
+      try{
+        if(ref.size!==undefined && ref.size!==selected.size)throw Error(`Gradle file size mismatch: ${ref.url}`);
+        for(const alg of algorithms) if(ref[alg]!==undefined){
+          if(typeof ref[alg]!=='string' || (ref[alg] as string).toLowerCase()!==selected.digests[alg])throw Error(`Gradle ${alg} mismatch: ${ref.url}`);
+          const sources=selected.moduleChecks[alg]??=[];if(!sources.includes(module))sources.push(module);
+        }
+      }catch(error){if(!sourceAttachment(target))throw error;omit(target,error);}
     }
-    const published:PublishedFile[]=files.map(entry=>{
+    for(const [path,info] of facts){
+      const prefix=path.slice(0,path.lastIndexOf('/')+1);
+      if(info.refs?.some(ref=>omitted.has(prefix+ref.url)))omit(path,'references an omitted source attachment');
+    }
+    const included=files.filter(entry=>facts.has(entry.path));
+    const published:PublishedFile[]=included.map(entry=>{
       const {size,digests,checked,moduleChecks}=facts.get(entry.path)!;
       return {path:entry.path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
         source:new URL(entry.url).host,reason:project?.reasons.get(entry.path)??'逐文件清单显式映射'};
@@ -209,7 +234,7 @@ export async function generateHosting(manifestPath: string, output: string, send
       published.push({path,size:bytes.length,sha1,sha256,checked:[],source:'仓库生成',reason:'仅平台来源的薄 POM'});
     }
     writeBrowse(pub,published,project?.indexes);
-    const redirects=files.filter(f=>f.path.endsWith('.jar')).map(f=>({
+    const redirects=included.filter(f=>f.path.endsWith('.jar')).map(f=>({
       regex:`^/maven/${f.path.replace(/[.+]/g,'\\$&')}$`, destination:f.url, type:302,
     }));
     const config={hosting:{public:'public',headers:[{glob:'**',headers:[{key:'Cache-Control',value:'no-store, max-age=0'}]}],redirects},emulators:{hosting:{host:'127.0.0.1',port:5000},ui:{enabled:false}}};
