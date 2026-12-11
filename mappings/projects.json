@@ -73,6 +73,15 @@
       ]
     },
     {
+      "coordinate": "net.msrandom.classpath-api-stubs:net.msrandom.classpath-api-stubs.gradle.plugin",
+      "sources": [
+        {
+          "type": "maven",
+          "root": "https://raw.githubusercontent.com/SettingDust/jvm-multiplatform/maven/"
+        }
+      ]
+    },
+    {
       "coordinate": "net.msrandom:java-class-extensions-processor",
       "sources": [
         {
