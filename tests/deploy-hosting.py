@@ -1,4 +1,5 @@
 """Offline exercises of the deploy driver with a local Git remote and fake Hosting."""
+from contextlib import redirect_stdout
 import hashlib
 import importlib.util
 import io
@@ -50,6 +51,51 @@ def pkg(path, sha, manifest, packager, title, *, choices=None, redirects=None, m
     return d.Package(path)
 
 
+class UploadTest(unittest.TestCase):
+    def test_upload_metrics(self):
+        for mode, count in [('cached', 1), ('upload', 1001), ('interrupted', 2)]:
+            with self.subTest(mode=mode):
+                files = {f'public/{i}': str(i).encode() for i in range(count)}
+                if mode == 'upload':
+                    files['public/copy'] = files['public/0']
+                sent, seconds, log = [], {}, io.StringIO()
+                clock = 0
+
+                def request(method, url, **kwargs):
+                    nonlocal clock
+                    if url.endswith('/versions'):
+                        return Mock(json=lambda: {'name': d.SITE_PATH + '/versions/v1'})
+                    if url.endswith(':populateFiles'):
+                        clock += 1
+                        if mode == 'cached':
+                            return Mock(json=dict)
+                        keys = list(kwargs['json']['files'].values())[:100]
+                        return Mock(json=lambda: {'uploadRequiredHashes': keys, 'uploadUrl': 'https://upload-firebasehosting.googleapis.com/private'})
+                    if method == 'PATCH':
+                        return Mock(json=lambda: {'status': 'FINALIZED'})
+                    clock += 2
+                    if mode == 'interrupted' and sent:
+                        raise TimeoutError('upload interrupted')
+                    sent.append(len(kwargs['data']))
+
+                cloud = Mock(request=request)
+                package = Mock(files=files, config={})
+                with patch.object(d, 'perf_counter', lambda: clock), redirect_stdout(log):
+                    if mode == 'interrupted':
+                        with self.assertRaises(TimeoutError):
+                            d.Cloud.upload(cloud, package, 'test', seconds)
+                    else:
+                        self.assertEqual(d.Cloud.upload(cloud, package, 'test', seconds), 'v1')
+                required = {'cached': 0, 'upload': 102, 'interrupted': 2}[mode]
+                self.assertEqual(seconds['Populate'], 2 if mode == 'upload' else 1)
+                self.assertEqual(seconds['Upload'], 2 * required)
+                self.assertEqual(len(sent), 1 if mode == 'interrupted' else required)
+                if mode == 'upload':
+                    self.assertIn('files=1002 unique_blobs=1001', log.getvalue())
+                    self.assertIn('uploaded=100/100', log.getvalue())
+                self.assertIn(f'required={required} uploaded={len(sent)} bytes={sum(sent)}', log.getvalue())
+                self.assertNotIn('private', log.getvalue())
+
 
 class DeploymentTest(unittest.TestCase):
     def setUp(self):
@@ -74,21 +120,28 @@ class DeploymentTest(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
 
+    def test_missing_route_stops_before_upload(self):
+        with self.assertRaisesRegex(ValueError, 'Selected JAR lacks redirect'):
+            package = pkg(self.root / 'missing', self.sha, self.data, self.pack, b'home', choices={'missing.jar': 'id'})
+            d.deploy(package, self.source, self.cloud, {})
+        self.cloud.upload.assert_not_called()
+        self.cloud.release.assert_not_called()
+
     def test_releases_verified_package(self):
-        d.deploy(self.package, self.source, self.cloud)
+        d.deploy(self.package, self.source, self.cloud, {})
         self.cloud.release.assert_called_once()
         self.cloud.smoke.assert_called_once_with(self.package)
 
     def test_rejects_stale_and_partial_inputs(self):
         self.package.meta['input']['sha256'] = '0' * 64
         with self.assertRaisesRegex(ValueError, 'Provenance'):
-            d.deploy(self.package, self.source, self.cloud)
+            d.deploy(self.package, self.source, self.cloud, {})
         self.cloud.upload.assert_not_called()
         (self.source / d.INPUT).write_bytes(self.data + b' ')
         commit(self.source, 'newer manifest')
         d.git(self.source, 'checkout', '--detach', self.sha)
         with self.assertRaisesRegex(ValueError, 'Newer main'):
-            d.deploy(self.package, self.source, self.cloud)
+            d.deploy(self.package, self.source, self.cloud, {})
         self.cloud.upload.assert_not_called()
 
     def test_rejects_corrupt_archive(self):

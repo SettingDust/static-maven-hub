@@ -1,3 +1,5 @@
+from contextlib import contextmanager
+from time import perf_counter
 import gzip
 import hashlib
 import io
@@ -18,6 +20,14 @@ SITE_PATH = 'sites/' + SITE
 FILES = ('candidate.json', 'hosting.tar', 'selections.json')
 INPUT = 'mappings/projects.json'
 PATHS = (INPUT, ':(top,glob)scripts/**', 'package.json', ':(top,glob)bun.lock*', 'bunfig.toml', '.env', ':(top,glob).env.*', '.github/workflows/manifest-live.yml', '.github/workflows/manifest-live-release.yml')
+
+@contextmanager
+def timed(seconds, stage):
+    start = perf_counter()
+    try:
+        yield
+    finally:
+        seconds[stage] = seconds.get(stage, 0.0) + perf_counter() - start
 
 
 def require(ok, message):
@@ -66,14 +76,13 @@ class Package:
         raw = {name: file(path / name) for name in FILES}
         m = self.meta = checked_json(raw['candidate.json'])
         self.files = {}
-        self.path = path
         for key, name in [('archive', 'hosting.tar'), ('selections', 'selections.json')]:
             require(m[key] == {'path': name, 'size': len(raw[name]), 'sha256': digest(raw[name])}, 'Candidate digest or size mismatch')
         selections = checked_json(raw['selections.json'])
         require(m['version'] == 2 and selections['version'] == 1 and selections['site'] == SITE and selections['archiveSha256'] == m['archive']['sha256'] and isinstance(selections['choices'], dict), 'Invalid selection binding')
-        self.selected = selections['choices']
+        selected = selections['choices']
         require(re.fullmatch('[a-f0-9]{40}', m['commit']) and m['tools']['packager']['source'] == 'HEAD', 'Missing candidate provenance')
-        self.identity = {'object': digest(raw['candidate.json']), 'sha': m['commit'], 'archive': m['archive']['sha256'], 'selections': m['selections']['sha256']}
+        self.commit = m['commit']
         with tarfile.open(fileobj=io.BytesIO(raw['hosting.tar']), mode='r:') as tar:
             rows = iter(m['files'])
             for entry in tar:
@@ -102,6 +111,29 @@ class Package:
             require(pattern.replace(r'\-', '-') == exact and re.fullmatch(r'/maven/[a-zA-Z0-9._+/~-]+\.jar', plain) and plain not in self.routes, 'Invalid JAR redirect')
             self.routes[plain] = route
             self.config['redirects'].append({'regex': pattern, 'location': route['destination'], 'statusCode': route['type']})
+        require(all('/maven/' + path in self.routes for path in selected), 'Selected JAR lacks redirect')
+        self.samples = list(self.public_samples())
+
+    def public_samples(self):
+        yield 'GET', '/', 200, None, self.files['public/index.html']
+        for depth in (1, 2, 3):
+            name = next((p for p in self.files if p.startswith('public/browse/') and p.endswith('/index.html') and len(p.split('/')) == depth + 3), None)
+            require(name or not self.routes, 'Missing browse page for selected JARs')
+            if name:
+                yield 'GET', name[len('public'):-len('index.html')], 200, None, self.files[name]
+        for suffix in ('/maven-metadata.xml', '.pom', '.sha256'):
+            name = next((p for p in self.files if p.startswith('public/maven/') and p.endswith(suffix)), None)
+            require(name or not self.routes, 'Missing Maven file for selected JARs: ' + suffix)
+            if name:
+                path = name.removeprefix('public')
+                yield 'GET', path, 200, None, self.files[name]
+                yield 'HEAD', path, 200, None, None
+        if self.routes:
+            path, route = next(iter(self.routes.items()))
+            for method in ('GET', 'HEAD'):
+                yield method, path, route['type'], route['destination'], None
+        yield 'GET', '/maven/hub-smoke/not-registered/0/not-registered-0.jar', 404, None, None
+
 
 class Cloud:
     def __init__(self):
@@ -134,29 +166,50 @@ class Cloud:
         return dict(release=suffix(rel['name'], r'(?:/channels/live)?/releases'), version=suffix(rel['version']['name'], '/versions'), message=rel.get('message', ''), type=rel.get('type'))
 
 
-    def upload(self, package, intent):
-        res = self.request('POST', API + SITE_PATH + '/versions', json={'config': package.config, 'labels': {'hub-intent': intent}}).json()
+    def upload(self, package, intent, seconds):
+        with timed(seconds, 'Prepare'):
+            res = self.request('POST', API + SITE_PATH + '/versions', json={'config': package.config, 'labels': {'hub-intent': intent}}).json()
         m = re.fullmatch(r'(?:projects/[^/]+/)?' + SITE_PATH + r'/versions/([A-Za-z0-9._-]+)', res['name'])
         require(m, 'Unexpected new Hosting version')
         version = m[1]
         url = API + SITE_PATH + '/versions/' + version
         blobs, paths = {}, {}
-        for path, body in package.files.items():
-            compressed = gzip.compress(body, mtime=0)
-            key = digest(compressed)
-            blobs[key], paths['/' + path.removeprefix('public/')] = compressed, key
+        with timed(seconds, 'Compress'):
+            for path, body in package.files.items():
+                compressed = gzip.compress(body, mtime=0)
+                key = digest(compressed)
+                blobs[key], paths['/' + path.removeprefix('public/')] = compressed, key
+        gzip_os = next(iter(blobs.values()))[9] if blobs else None
+        print(f'[hosting] files={len(paths)} unique_blobs={len(blobs)} gzip_os={gzip_os}', flush=True)
         items = list(paths.items())
-        for start in range(0, len(items), 1000):
-            page = dict(items[start:start+1000])
-            needed = self.request('POST', url + ':populateFiles', json={'files': page}).json()
-            for key in needed.get('uploadRequiredHashes', []):
-                require(key in page.values(), 'Unknown upload digest')
+        seconds['Upload'] = 0.0
+        required = uploaded = uploaded_bytes = 0
+        try:
+            for page_no, start in enumerate(range(0, len(items), 1000), 1):
+                page = dict(items[start:start+1000])
+                with timed(seconds, 'Populate'):
+                    needed = self.request('POST', url + ':populateFiles', json={'files': page}).json()
+                keys = needed.get('uploadRequiredHashes', [])
+                required += len(keys)
+                print(f'[hosting] page={page_no} paths={len(page)} required={len(keys)}', flush=True)
+                if not keys:
+                    continue
+                require(set(keys).issubset(page.values()), 'Unknown upload digest')
                 upload = needed['uploadUrl']
                 u = urlsplit(upload)
                 require(u.scheme == 'https' and u.netloc == 'upload-firebasehosting.googleapis.com' and not u.query and not u.fragment, 'Unexpected upload URL')
-                self.request('POST', upload.rstrip('/') + '/' + key, data=blobs[key], headers={'Content-Type': 'application/octet-stream'})
-        final = self.request('PATCH', url, params={'updateMask': 'status'}, json={'status': 'FINALIZED'}).json()
-        require(final.get('status') == 'FINALIZED', 'Version not finalized')
+                with timed(seconds, 'Upload'):
+                    for key in keys:
+                        self.request('POST', upload.rstrip('/') + '/' + key, data=blobs[key], headers={'Content-Type': 'application/octet-stream'})
+                        uploaded += 1
+                        uploaded_bytes += len(blobs[key])
+                        if uploaded % 100 == 0:
+                            print(f'[hosting] uploaded={uploaded}/{required} so far', flush=True)
+        finally:
+            print(f'[hosting] required={required} uploaded={uploaded} bytes={uploaded_bytes}', flush=True)
+        with timed(seconds, 'Finalize'):
+            final = self.request('PATCH', url, params={'updateMask': 'status'}, json={'status': 'FINALIZED'}).json()
+            require(final.get('status') == 'FINALIZED', 'Version not finalized')
         return version
 
 
@@ -164,45 +217,27 @@ class Cloud:
         self.request('POST', API + SITE_PATH + '/channels/live/releases', params={'versionName': SITE_PATH + '/versions/' + version}, json={'message': marker})
 
     def smoke(self, pkg):
-        def visit(method, path, status, location=None, body=None):
+        for method, path, status, location, body in pkg.samples:
             response = self.public.request(method, 'https://' + SITE + '.web.app' + path, allow_redirects=False, timeout=40)
             require(response.status_code == status and response.headers.get('Location') == location and (body is None or response.content == body), 'Public acceptance failed: ' + method + ' ' + path)
-        visit('GET', '/', 200, body=pkg.files['public/index.html'])
-        require(all('/maven/' + path in pkg.routes for path in pkg.selected), 'Selected JAR lacks redirect')
-        has_jars = bool(pkg.selected or pkg.routes)
-        for depth in (1, 2, 3):
-            name = next((p for p in pkg.files if p.startswith('public/browse/') and p.endswith('/index.html') and len(p.split('/')) == depth + 3), None)
-            require(name or not has_jars, 'Missing browse page for selected JARs')
-            if name:
-                visit('GET', name[len('public'):-len('index.html')], 200, body=pkg.files[name])
-        for suffix in ('/maven-metadata.xml', '.pom', '.sha256'):
-            name = next((p for p in pkg.files if p.startswith('public/maven/') and p.endswith(suffix)), None)
-            require(name or not has_jars, 'Missing Maven file for selected JARs: ' + suffix)
-            if name:
-                path = name.removeprefix('public')
-                visit('GET', path, 200, body=pkg.files[name]); visit('HEAD', path, 200)
-        if pkg.routes:
-            name = next(iter(pkg.routes))
-            route = pkg.routes[name]
-            for method in ('GET', 'HEAD'):
-                visit(method, name, route['type'], route['destination'])
-
-        visit('GET', '/maven/hub-smoke/not-registered/0/not-registered-0.jar', 404)
 
 
-def deploy(package, source, cloud):
+def deploy(package, source, cloud, seconds):
     expected = os.environ['GITHUB_SHA']
-    fresh(source, expected)
-    require(package.identity['sha'] == expected and package.meta['input']['path'] == INPUT, 'Unexpected candidate SHA/input')
-    data = git(source, 'show', expected + ':' + INPUT)
-    require(package.meta['input'] == dict(path=INPUT, size=len(data), sha256=digest(data)) and package.meta['tools']['packager']['sha256'] == digest(git(source, 'show', expected + ':scripts/candidate.ts')), 'Provenance mismatch')
+    with timed(seconds, 'Prepare'):
+        fresh(source, expected)
+        require(package.commit == expected and package.meta['input']['path'] == INPUT, 'Unexpected candidate SHA/input')
+        data = git(source, 'show', expected + ':' + INPUT)
+        require(package.meta['input'] == dict(path=INPUT, size=len(data), sha256=digest(data)) and package.meta['tools']['packager']['sha256'] == digest(git(source, 'show', expected + ':scripts/candidate.ts')), 'Provenance mismatch')
     marker = 'hub:' + uuid.uuid4().hex
-    version = cloud.upload(package, marker.split(':')[1])
-    fresh(source, expected)
-    cloud.release(version, marker)
-    live = cloud.live()
-    require(live and live['version'] == version and live['message'] == marker, 'Released version not live')
-    cloud.smoke(package)
+    version = cloud.upload(package, marker.split(':')[1], seconds)
+    with timed(seconds, 'Release'):
+        fresh(source, expected)
+        cloud.release(version, marker)
+        live = cloud.live()
+        require(live and live['version'] == version and live['message'] == marker, 'Released version not live')
+    with timed(seconds, 'Smoke'):
+        cloud.smoke(package)
 
 
 if __name__ == '__main__':
@@ -211,4 +246,13 @@ if __name__ == '__main__':
     parser.add_argument('candidate', type=Path)
     parser.add_argument('source', type=Path)
     args = parser.parse_args()
-    deploy(Package(args.candidate), args.source, Cloud())
+    seconds = {}
+    try:
+        with timed(seconds, 'Total'):
+            with timed(seconds, 'Prepare'):
+                package = Package(args.candidate)
+                cloud = Cloud()
+            deploy(package, args.source, cloud, seconds)
+    finally:
+        for stage, elapsed in seconds.items():
+            print(f'[timing] {stage}: {elapsed:.3f} s', flush=True)
