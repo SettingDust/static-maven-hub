@@ -68,7 +68,7 @@ function hasEntry(path: string) {
 }
 
 const algorithms=['sha1','sha256','sha512','md5'] as const;
-type Facts = {size:number, digests:Record<string,string>, checked:string[], moduleChecks:Record<string,string[]>, refs?: Record<string,unknown>[]};
+type Facts = {blobSha?:string,size:number, digests:Record<string,string>, checked:string[], moduleChecks:Record<string,string[]>, refs?: Record<string,unknown>[]};
 function get(url:string, send:typeof fetch) {
   return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
 }
@@ -167,33 +167,50 @@ function fileMetrics(trees:ReturnType<typeof githubChecksums>){
 
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
-type CachedJar=Pick<Facts,'size'|'digests'>;
-async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:ReturnType<typeof fileMetrics>,platform?:PlatformFile,previous?:CachedJar,allowMissing=false){
+type CachedJar=Pick<Facts,'size'|'digests'|'blobSha'>;
+// Only references from this candidate’s own pinned repository can establish identity.
+function moduleEvidence(refs:ArtifactSource['moduleRefs'],cached:CachedJar){
+  let strong=false;
+  for(const ref of refs??[]){
+    if(ref.size!==undefined && ref.size!==cached.size)return 'conflict';
+    for(const alg of algorithms){
+      const value=ref[alg];
+      if(value!==undefined && (typeof value!=='string' || value.toLowerCase()!==cached.digests?.[alg]))return 'conflict';
+    }
+    if(ref.size===cached.size && ref.sha256!==undefined)strong=true;
+  }
+  return strong?'strong':'none';
+}
+async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:ReturnType<typeof fileMetrics>,source:ArtifactSource,previous?:CachedJar){
+  const {platform,optional:allowMissing,moduleRefs}=source;
   const stats=metrics.jars;
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
   if(jar && allowMissing && !platform && metrics.trees.absent(entry.url))return null;
-  // A stale sidecar cannot establish that an optional author file still exists.
-  const checkCache=jar && !platform && !allowMissing && previous && metrics.trees.canReuse(entry.url,previous.size);
+  // Optional files need a verified blob binding as well as a current strong checksum.
+  const blob=jar && allowMissing && !platform ? metrics.trees.blob(entry.url) : undefined;
+  const bound=blob && previous && blob.sha===previous.blobSha && blob.size===previous.size;
+  const checkCache=jar && !platform && previous && (allowMissing ? bound : metrics.trees.canReuse(entry.url,previous.size));
   if(checkCache){
-    for(const alg of ['sha256','sha1']){
+    for(const alg of ['sha1','sha256']){
       const digest=await readSidecar(entry,alg,send,metrics.trees,previous.digests?.[alg]);if(digest)expected[alg]=digest;
     }
   }
-  const identity=expected.sha512?'sha512':'sha256';
-  if(jar && previous && expected[identity] && previous.digests?.[identity]===expected[identity] &&
+  const evidence=bound?moduleEvidence(moduleRefs,previous):'none';
+  const strong=expected.sha512 || expected.sha256 || evidence==='strong';
+  if(jar && previous?.digests && strong && evidence!=='conflict' &&
      algorithms.every(alg=>new RegExp(`^[0-9a-f]{${{md5:32,sha1:40,sha256:64,sha512:128}[alg]}}$`).test(previous.digests[alg])) &&
      Number.isSafeInteger(previous.size) && previous.size>0 && (platform?.size===undefined || previous.size===platform.size) &&
      Object.entries(expected).every(([alg,digest])=>previous.digests[alg]===digest)){
     stats.hits++;stats.reusedBytes+=previous.size;
     const path=join(pub,'maven',entry.path);mkdirSync(dirname(path),{recursive:true});
     for(const alg of ['sha1','sha256'])writeFileSync(path+'.'+alg,previous.digests[alg]+'\n',{flag:'wx'});
-    return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
+    return {blobSha:blob?.sha,size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
   }
   if(jar){
     if(!previous)stats.noEntry++;
     else if(!platform && allowMissing)stats.optional++;
-    else if(!expected[identity])stats.noStrongDigest++;
+    else if(!strong)stats.noStrongDigest++;
     else stats.mismatch++;
   }
   const res = await get(entry.url,send);
@@ -203,12 +220,14 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:Retu
     await res.body?.cancel(); throw Error(`Need a complete unencoded 200 response for ${entry.path} (received ${res.status})`);
   }
   const hashers=algorithms.map(a=>createHash(a)), parts: Uint8Array[] = [];
+  const blobHash=blob && createHash('sha1').update(`blob ${blob.size}\0`);
   let head=Buffer.alloc(0), tail=Buffer.alloc(0);
   let size = 0;
   const bodyStart=performance.now();
   try{
     for await (const chunk of res.body) {
       size += chunk.byteLength; for(const hash of hashers)hash.update(chunk);
+      blobHash?.update(chunk);
       if(jar){if(head.length<4)head=Buffer.concat([head,chunk.subarray(0,4-head.length)]);
         const n=65557; tail=Buffer.concat([tail.subarray(Math.max(0,tail.length+chunk.length-n)),chunk.subarray(Math.max(0,chunk.length-n))]);}
       if (!jar) {
@@ -229,7 +248,10 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:Retu
   const path = join(pub,'maven',entry.path);
   mkdirSync(dirname(path),{recursive:true});
   const info: Facts={size,checked:[],moduleChecks:{},digests:Object.fromEntries(algorithms.map((a,i)=>[a,hashers[i].digest('hex')]))};
-  if(jar)checkJar(head,tail,size);
+  if(jar){
+    checkJar(head,tail,size);
+    if(blob && blob.size===size && blobHash?.digest('hex')===blob.sha)info.blobSha=blob.sha;
+  }
   else {
     const bytes=Buffer.concat(parts), text=new TextDecoder('utf-8',{fatal:true}).decode(bytes);
     if(entry.path.endsWith('.pom'))checkPom(text);
@@ -310,8 +332,8 @@ export async function generateHosting(manifestPath: string, output: string, send
     const results=await parallelMap(files,4,async entry=>{
       try{
         for(const selected of entry.sources){
-          const {url,platform,optional}=selected;
-          const result=await materialize({path:entry.path,url},pub,selectedFetch,metrics,platform,previous[url],optional);
+          const {url}=selected;
+          const result=await materialize({path:entry.path,url},pub,selectedFetch,metrics,selected,previous[url]);
           if(result){
             if(selected!==entry.sources[0])metrics.jars.fallbacks++;
             return {...result,selected};
@@ -353,8 +375,8 @@ export async function generateHosting(manifestPath: string, output: string, send
       if(info.refs?.some(ref=>omitted.has(prefix+ref.url)))omit(path,'references an omitted artifact');
     }
     const choices:Record<string,string>=Object.create(null);
-    const published:PublishedFile[]=Array.from(facts,([path,{size,digests,checked,moduleChecks,selected}])=>{
-      if(path.endsWith('.jar'))next[selected.url]={size,digests};
+    const published:PublishedFile[]=Array.from(facts,([path,{blobSha,size,digests,checked,moduleChecks,selected}])=>{
+      if(path.endsWith('.jar'))next[selected.url]={blobSha,size,digests};
       if(selected.choice)choices[path]=selected.choice;
       return {path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
         source:new URL(selected.url).host,reason:selected.reason};

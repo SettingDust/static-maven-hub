@@ -6,7 +6,7 @@ import {readPlatformHistory} from './platform-state';
 import {canArchivePath} from './candidate';
 import {browseVersionUrl} from './public-browse';
 
-export type ArtifactSource={url:string,reason:string,choice?:string,platform?:PlatformFile,optional?:boolean};
+export type ArtifactSource={url:string,reason:string,choice?:string,platform?:PlatformFile,optional?:boolean,moduleRefs?:Record<string,unknown>[]};
 export type ArtifactCandidate={path:string,sources:ArtifactSource[]};
 type Platform=Parameters<typeof platformFiles>[0];
 const keys=(v:unknown,k:string[])=>!!v && typeof v==='object' && !Array.isArray(v) && JSON.stringify(Object.keys(v).sort())===JSON.stringify(k.sort());
@@ -107,7 +107,7 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
           }
           const sources=files.get(f.path)??[];
           const remember=[...classifiers].some(c=>c && f.path===prefix+stem+'-'+c+'.jar');
-          sources.push({url:f.url,reason,optional:mixed || roots.length>1 || f.path===prefix+stem+'-sources.jar',
+          sources.push({url:f.url,reason,moduleRefs:f.moduleRefs,optional:mixed || roots.length>1 || f.path===prefix+stem+'-sources.jar',
             choice:remember?JSON.stringify(['maven']):undefined});
           files.set(f.path,sources);
         }

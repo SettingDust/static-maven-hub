@@ -78,6 +78,7 @@ export function githubChecksums(path?:string){
       else missingChecksums++;
       return true;
     },
+    blob(url:string){return lookup(url)?.blob;},
     canReuse(url:string,size:number){
       const match=lookup(url);
       return !match || match.blob?.size===size;

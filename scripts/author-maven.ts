@@ -2,7 +2,7 @@
 // Only this adapter performs discovery. It never buffers or probes a JAR body.
 import {createHash} from 'node:crypto';
 
-export type Entry={path:string,url:string};
+export type Entry={path:string,url:string,moduleRefs?:Record<string,unknown>[]};
 export type Helpers={safeSegment:(s:string)=>boolean, root:(s:unknown)=>string,
   absent?:(url:string)=>boolean,
   sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<unknown>};
@@ -88,8 +88,9 @@ export async function authorVersions(root:string,group:string,artifact:string,se
 export async function authorRelease(root:string,base:string,stem:string,classifiers:string[],mixed:boolean,send:typeof fetch,h:Helpers,
   measure:<T>(stage:string,operation:()=>Promise<T>)=>Promise<T>){
   const files:Entry[]=[],descriptors=new Map<string,Buffer>(),reasons=new Map<string,string>();
+  const refs=new Map<string,Record<string,unknown>[]>();
   const add=(name:string,why:string,b?:Buffer)=>{
-    const path=base+name,url=root+path;files.push({path,url});reasons.set(path,why);if(b)descriptors.set(url,b);
+    const path=base+name,url=root+path;files.push({path,url,moduleRefs:refs.get(name)});reasons.set(path,why);if(b)descriptors.set(url,b);
   };
   const descriptor=(name:string,optional:boolean,stage:string)=>{
     const url=root+base+name;
@@ -111,6 +112,7 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
       for(const f of variant.files||[]){const name=f?.url;
         if(typeof name!=='string'||!h.safeSegment(name)||!(name===stem+'.jar'||(name.startsWith(stem+'-')&&name.endsWith('.jar')&&h.safeSegment(name.slice(stem.length+1,-4)))))throw Error('Gradle reference is not a same-version Maven JAR');
         if(!jars.has(name))jars.set(name,'Gradle module 声明的变体文件');
+        const list=refs.get(name)??[];list.push(f);refs.set(name,list);
       }
     }
     add(moduleName,'已获取同版本 Gradle module',mod);

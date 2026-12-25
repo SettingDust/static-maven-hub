@@ -49,6 +49,63 @@ async function fixture(run:(ctx:ReturnType<typeof setup>)=>Promise<void>){
   const dir=mkdtempSync(join(tmpdir(),'hub-platform-build-'));try{await run(setup(dir));}finally{rmSync(dir,{recursive:true,force:true});}
 }
 
+test('optional author cache requires verified blobs and current same-root checksums',()=>fixture(async({a,authors,dir,build,main})=>{
+  const roots=['one','two'].map(repo=>`https://raw.githubusercontent.com/acme/${repo}/maven/`);
+  const sources=[...roots.map(root=>({type:'maven',root})),mr];
+  const second=authorFixture(),jar=first+'.jar',runtime=first+'-runtime.jar',src=first+'-sources.jar';
+  const snapshots=join(dir,'trees.json'),cache=join(dir,'cache.json');
+  const old=process.env.HUB_GITHUB_CHECKSUMS,prev=process.env.HUB_JAR_DIGEST_CACHE;
+  second.files.delete(jar);
+  // The second root declares the same file but supplies no strong digest.
+  const weak=JSON.parse(second.files.get(first+'.module')!.toString());
+  delete weak.variants[0].files[0].sha256;second.files.set(first+'.module',Buffer.from(JSON.stringify(weak)));
+  a.files.set(jar+'.sha256',Buffer.from(digest(a.main)));a.files.set(src,a.main);
+  let revision=0;
+  function refresh(){
+    const commit=(++revision).toString(16).padStart(40,'0');
+    writeFileSync(snapshots,JSON.stringify(Object.fromEntries(roots.map((root,i)=>{
+      const repo=i?second:a;authors.set(root.replace('/maven/',`/${commit}/`),repo);repo.hits.length=0;
+      const tree=[...repo.files].map(([path,b])=>({type:'blob',mode:'100644',path,size:b.length,
+        sha:createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex')}));
+      return [root,{commit,treeSha:commit,tree:{sha:commit,truncated:false,tree}}];
+    }))));
+  }
+  try{
+    process.env.HUB_GITHUB_CHECKSUMS=snapshots;process.env.HUB_JAR_DIGEST_CACHE=cache;
+    refresh();const cold=await build('cold',sources);
+    expect(a.hits).toContain('GET '+jar);expect(a.hits).toContain('GET '+runtime);
+    refresh();const warm=await build('warm',sources);
+    expect(a.hits.filter(h=>h.endsWith('.jar'))).toEqual(['GET '+src]);
+    expect(warm.routes).toEqual(cold.routes);expect(warm.choices).toEqual(cold.choices);
+    for(const file of [jar,runtime,src])expect(warm.bytes(file+'.sha256')).toEqual(cold.bytes(file+'.sha256'));
+    const legacy=JSON.parse(readFileSync(cache,'utf8'));delete legacy[roots[0]+jar].blobSha;
+    writeFileSync(cache,JSON.stringify(legacy));refresh();await build('upgrade',sources);
+    expect(a.hits).toContain('GET '+jar);
+    a.files.set(jar+'.sha256',Buffer.from('0'.repeat(64)));refresh();
+    await expect(build('stale-sidecar',sources)).rejects.toThrow('checksum mismatch');
+    expect(a.hits).toContain('GET '+jar);a.files.set(jar+'.sha256',Buffer.from(digest(a.main)));
+    refresh();const wrong=JSON.parse(readFileSync(snapshots,'utf8'));
+    wrong[roots[0]].tree.tree.find((f:{path:string})=>f.path===jar).sha='f'.repeat(40);
+    writeFileSync(snapshots,JSON.stringify(wrong));await build('unbound',sources);
+    expect(JSON.parse(readFileSync(cache,'utf8'))[roots[0]+jar].blobSha).toBeUndefined();
+    refresh();await build('rebind',sources);expect(a.hits).toContain('GET '+jar);
+    const mod=JSON.parse(a.files.get(first+'.module')!.toString());
+    mod.variants.push({files:[{...mod.variants[0].files[0],sha256:'0'.repeat(64)}]});
+    a.files.set(first+'.module',Buffer.from(JSON.stringify(mod)));refresh();
+    await expect(build('conflict',sources)).rejects.toThrow('Gradle sha256 mismatch');
+    expect(a.hits).toContain('GET '+runtime);
+    a.files.set(first+'.module',authorFixture().files.get(first+'.module')!);
+    const changed=Buffer.from(a.main);changed[changed.length-1]^=1;a.files.set(jar,changed);refresh();
+    await expect(build('changed',sources)).rejects.toThrow('checksum mismatch');expect(a.hits).toContain('GET '+jar);
+    a.files.delete(jar);a.files.delete(runtime);refresh();const fallback=await build('removed',sources);
+    expect(fallback.routes).toContain(main);expect(fallback.routes).toContain(roots[1]+runtime);
+    refresh();await build('other-root',sources);expect(second.hits).toContain('GET '+runtime);
+  }finally{
+    if(old===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=old;
+    if(prev===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=prev;
+  }
+}));
+
 test('pinned Maven snapshots skip absent candidates, refresh late files and never fall through on 503',()=>fixture(async({a,authors,build,hits,dir,main,extra,special})=>{
   const roots=['first','second'].map(repo=>`https://raw.githubusercontent.com/acme/${repo}/maven/`);
   const sources=[...roots.map(root=>({type:'maven',root})),mr];
