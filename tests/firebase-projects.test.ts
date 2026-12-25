@@ -143,6 +143,56 @@ test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({
   }finally{console.info=log;if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
 }));
 
+test('descriptor bytes follow the pinned tree across warm builds, corruption and index changes',()=>fixture(async({a,temp,manifest})=>{
+  const root='https://raw.githubusercontent.com/acme/lib/main/',cache=join(temp,'descriptors.json'),file=join(temp,'snapshot.json');
+  writeFileSync(manifest,JSON.stringify(projectManifest(root)));
+  const prior=process.env.HUB_DESCRIPTOR_CACHE,old=process.env.HUB_GITHUB_CHECKSUMS;
+  const hash=(b:Buffer)=>createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex');
+  const sha256=(b:Buffer)=>Buffer.from(createHash('sha256').update(b).digest('hex'));
+  const pom=first+'.pom',mod=first+'.module',local=metadataPath.replace('.xml','-local.xml');
+  const index=a.files.get(metadataPath)!;a.files.set(metadataPath+'.sha256',sha256(index));
+  let revision=0;
+  async function build(name:string){
+    const commit=(++revision).toString(16).padStart(40,'0'),prefix=root.replace('/main/',`/${commit}/`);
+    const tree=[...a.files].map(([path,b])=>({path,mode:'100644',type:'blob',sha:hash(b),size:b.length}));
+    writeFileSync(file,JSON.stringify({[root]:{commit,treeSha:commit,tree:{sha:commit,truncated:false,tree}}}));
+    a.hits.length=0;
+    return generateHosting(manifest,join(temp,name),((url:string)=>{
+      expect(url.startsWith(prefix)).toBe(true);return a.reply(url.slice(prefix.length),'GET');
+    }) as typeof fetch);
+  }
+  try{
+    process.env.HUB_DESCRIPTOR_CACHE=cache;process.env.HUB_GITHUB_CHECKSUMS=file;
+    const cold=await build('cold');
+    for(const p of [metadataPath,pom,mod])expect(a.hits).toContain('GET '+p);
+    expect(a.hits).not.toContain('GET '+metadataPath+'.sha256');
+    const warm=await build('warm');
+    expect(a.hits.filter(h=>!h.includes('.jar'))).toEqual([]);
+    const files=(dir:string)=>readdirSync(dir,{recursive:true,withFileTypes:true}).filter(f=>f.isFile()).map(f=>join(f.parentPath,f.name).slice(dir.length)).sort();
+    expect(files(warm)).toEqual(files(cold));
+    for(const p of files(cold))expect(readFileSync(warm+p)).toEqual(readFileSync(cold+p));
+    const bad=JSON.parse(readFileSync(cache,'utf8')),bytes=a.files.get(pom)!;
+    bad[hash(bytes)]=Buffer.alloc(bytes.length).toString('base64');writeFileSync(cache,JSON.stringify(bad));
+    await build('repair');expect(a.hits.filter(h=>!h.includes('.jar'))).toEqual(['GET '+pom]);
+    a.files.set(metadataPath+'.sha256',Buffer.from('0'.repeat(64)));
+    await expect(build('bad-index')).rejects.toThrow('checksum mismatch');
+    a.files.delete(metadataPath+'.sha256');a.files.delete(metadataPath);a.files.set(local,index);
+    await build('local');expect(a.hits.filter(h=>!h.includes('.jar'))).toEqual([]);
+    a.grow();a.files.set(mod,Buffer.concat([a.files.get(mod)!,Buffer.from(' ')]));
+    const grown=await build('grown');expect(a.hits).toContain('GET '+metadataPath);expect(a.hits).toContain('GET '+mod);
+    expect(a.hits).not.toContain('GET '+pom);expect(existsSync(join(grown,'public/maven',next+'.pom'))).toBe(true);
+    expect(readFileSync(join(grown,'public/maven',mod))).toEqual(a.files.get(mod)!);
+    writeFileSync(file,'{}');a.hits.length=0;
+    await generateHosting(manifest,join(temp,'no-snapshot'),((url:string)=>{
+      expect(url.startsWith(root)).toBe(true);return a.reply(url.slice(root.length),'GET');
+    }) as typeof fetch);
+    for(const p of [metadataPath,pom,mod])expect(a.hits).toContain('GET '+p);
+  }finally{
+    if(prior===undefined)delete process.env.HUB_DESCRIPTOR_CACHE;else process.env.HUB_DESCRIPTOR_CACHE=prior;
+    if(old===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=old;
+  }
+}));
+
 test('complete Git snapshot pins reads and avoids absent optional files without changing output',()=>fixture(async({a,temp,manifest})=>{
   const prefix='https://raw.githubusercontent.com/acme/lib/main/';
   writeFileSync(manifest,JSON.stringify(projectManifest(prefix)));
@@ -170,7 +220,7 @@ test('complete Git snapshot pins reads and avoids absent optional files without 
     const baseline=await build('baseline');a.hits.length=0;await build('warm');const before=a.hits.length;
     await snapshot();expect(calls).toBe(2);process.env.HUB_GITHUB_CHECKSUMS=file;a.hits.length=0;active=pinned;
     const optimized=await build('optimized');
-    expect(before-a.hits.length).toBe(9);
+    expect(before-a.hits.length).toBe(11);
     expect(a.hits).not.toContain('GET '+first+'-sources.jar');
     for(const path of readdirSync(baseline,{recursive:true,withFileTypes:true})){
       if(path.isFile()){const file=join(path.parentPath,path.name);expect(readFileSync(file)).toEqual(readFileSync(optimized+file.slice(baseline.length)));}

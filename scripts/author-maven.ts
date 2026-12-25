@@ -5,6 +5,7 @@ import {createHash} from 'node:crypto';
 export type Entry={path:string,url:string,moduleRefs?:Record<string,unknown>[]};
 export type Helpers={safeSegment:(s:string)=>boolean, root:(s:unknown)=>string,
   absent?:(url:string)=>boolean,
+  cached?:(url:string,load:()=>Promise<Buffer|null>)=>Promise<Buffer|null>,
   sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<unknown>};
 async function request(url:string,method:'GET',send:typeof fetch,optional:boolean) {
   const r=await send(url,{method,redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
@@ -17,6 +18,16 @@ async function bytes(r:Response,url:string){
   const chunks:Uint8Array[]=[];let n=0;for await(const c of r.body){n+=c.length;if(n>8*1024*1024)throw Error('Metadata exceeds 8 MiB');chunks.push(c);}
   const length=r.headers.get('content-length');if(!n || (length!==null && (!/^\d+$/.test(length)||Number(length)!==n)))throw Error(`Incomplete metadata: ${url}`);
   return Buffer.concat(chunks);
+}
+function readDescriptor(url:string,optional:boolean,send:typeof fetch,h:Helpers,
+  measure?:(stage:string,operation:()=>Promise<Buffer|null>)=>Promise<Buffer|null>,stage=''){
+  if(optional && h.absent?.(url))return null;
+  const fetchBytes=async()=>{
+    const r=await request(url,'GET',send,optional);
+    return r?bytes(r,url):null;
+  };
+  const load=()=>measure?measure(stage,fetchBytes):fetchBytes();
+  return h.cached?h.cached(url,load):load();
 }
 const decode=(b:Uint8Array)=>new TextDecoder('utf-8',{fatal:true}).decode(b);
 // Restricted Maven metadata XML: match direct children only; no entities, DTD,
@@ -74,9 +85,9 @@ export function versionIndex(group:string,artifact:string,versions:Iterable<stri
 export async function authorVersions(root:string,group:string,artifact:string,send:typeof fetch,h:Helpers){
   const ga=group.replaceAll('.','/')+'/'+artifact;
   for(const name of ['maven-metadata.xml','maven-metadata-local.xml']){
-    const path=ga+'/'+name,url=root+path,response=await request(url,'GET',send,true);
-    if(!response)continue;
-    const index=await bytes(response,url);
+    const path=ga+'/'+name,url=root+path;
+    const index=await readDescriptor(url,true,send,h);
+    if(!index)continue;
     for(const alg of ['sha1','sha256'])await h.sidecar({path,url},alg,createHash(alg).update(index).digest('hex'),send);
     return versionsFrom(decode(index),group,artifact,h);
   }
@@ -92,14 +103,7 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
   const add=(name:string,why:string,b?:Buffer)=>{
     const path=base+name,url=root+path;files.push({path,url,moduleRefs:refs.get(name)});reasons.set(path,why);if(b)descriptors.set(url,b);
   };
-  const descriptor=(name:string,optional:boolean,stage:string)=>{
-    const url=root+base+name;
-    if(optional && h.absent?.(url))return null;
-    return measure(stage,async()=>{
-      const r=await request(url,'GET',send,optional);
-      return r ? bytes(r,url) : null;
-    });
-  };
+  const descriptor=(name:string,optional:boolean,stage:string)=>readDescriptor(root+base+name,optional,send,h,measure,stage);
   const pom=stem+'.pom',original=await descriptor(pom,mixed,'POM GET');
   if(original)add(pom,'已确认作者原始 POM',original);
   const jars=new Map<string,string>();

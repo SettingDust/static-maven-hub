@@ -44,6 +44,42 @@ export async function checksumIndex(roots:string[],send:typeof fetch){
   return index;
 }
 
+// Only exact bytes from a current, complete Git snapshot may replace a GET.
+export function descriptorCache(path:string|undefined,trees:ReturnType<typeof githubChecksums>){
+  let previous:Record<string,string>={};
+  const next:Record<string,string>=Object.create(null);
+  let hits=0,gets=0;
+  if(path){
+    try{previous=JSON.parse(readFileSync(path,'utf8'))??{};}
+    catch{ /* Cold or unreadable cache: fetch the original bytes. */ }
+  }
+  return {
+    async read(url:string,load:()=>Promise<Buffer|null>){
+      const blob=path?trees.blob(url):undefined;
+      if(blob && blob.size>0 && blob.size<=8*1024*1024){
+        const valid=(data:Buffer)=>data.length===blob.size &&
+          createHash('sha1').update(`blob ${data.length}\0`).update(data).digest('hex')===blob.sha;
+        const encoded=next[blob.sha]??previous[blob.sha];
+        if(typeof encoded==='string' && encoded.length===4*Math.ceil(blob.size/3)){
+          const data=Buffer.from(encoded,'base64');
+          if(valid(data)){next[blob.sha]=encoded;hits++;return data;}
+        }
+        gets++;
+        const data=await load();
+        if(data && valid(data))next[blob.sha]=data.toString('base64');
+        return data;
+      }
+      gets++;return load();
+    },
+    save(){
+      if(!path)return;
+      console.info(`[descriptors] hits=${hits} gets=${gets} blobs=${Object.keys(next).length}`);
+      try{writeFileSync(path,JSON.stringify(next));}
+      catch{console.warn('[descriptors] could not save cache');}
+    }
+  };
+}
+
 export function githubChecksums(path?:string){
   const snapshots=new Map<string,Snapshot>();
   if(path){
@@ -60,7 +96,7 @@ export function githubChecksums(path?:string){
     const path=url.slice(prefix.length);
     return {blob:snapshot.files.get(path),pinned:`https://raw.githubusercontent.com/${repo}/${snapshot.commit}/${path}`};
   }
-  let avoided=0,missingJars=0,missingChecksums=0,missingPoms=0,missingModules=0;
+  let avoided=0,missingJars=0,missingChecksums=0,missingPoms=0,missingModules=0,missingIndexes=0;
   return {
     // Pin build reads only. The public route and cache key retain the registered URL.
     pin(send:typeof fetch){
@@ -75,6 +111,7 @@ export function githubChecksums(path?:string){
       if(url.endsWith('.jar'))missingJars++;
       else if(url.endsWith('.pom'))missingPoms++;
       else if(url.endsWith('.module'))missingModules++;
+      else if(url.endsWith('.xml'))missingIndexes++;
       else missingChecksums++;
       return true;
     },
@@ -93,7 +130,7 @@ export function githubChecksums(path?:string){
       if(!path)return;
       console.info(`[trees] checksum requests avoided=${avoided}`);
       console.info(`[trees] snapshots=${snapshots.size} missingJarGetsAvoided=${missingJars} missingChecksumGetsAvoided=${missingChecksums}`);
-      console.info(`[trees] missingPomGetsAvoided=${missingPoms} missingModuleGetsAvoided=${missingModules}`);
+      console.info(`[trees] missingPomGetsAvoided=${missingPoms} missingModuleGetsAvoided=${missingModules} missingIndexGetsAvoided=${missingIndexes}`);
     }
   };
 }

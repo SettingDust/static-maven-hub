@@ -45,6 +45,13 @@ jobs:
           path: ${{ runner.temp }}/jar-digests.json
           key: jar-digests-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: jar-digests-v1-
+      - name: Restore Maven descriptor bytes
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}/descriptors.json
+          key: maven-descriptors-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: maven-descriptors-v1-
       - name: Prefetch GitHub checksum metadata
         if: steps.bun.outcome == 'success'
         continue-on-error: true
@@ -60,6 +67,7 @@ jobs:
           HUB_WARN_ON_ERROR: '1'
           HUB_JAR_DIGEST_CACHE: ${{ runner.temp }}/jar-digests.json
           HUB_GITHUB_CHECKSUMS: ${{ runner.temp }}/github-checksums.json
+          HUB_DESCRIPTOR_CACHE: ${{ runner.temp }}/descriptors.json
         working-directory: source
         shell: bash
         run: |

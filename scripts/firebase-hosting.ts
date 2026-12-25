@@ -1,4 +1,4 @@
-import {githubChecksums} from './github-checksums';
+import {descriptorCache,githubChecksums} from './github-checksums';
 import {parallelMap} from './parallel-map';
 import {releaseWarning} from './release-warning';
 import { createHash } from 'node:crypto';
@@ -299,7 +299,11 @@ export async function generateHosting(manifestPath: string, output: string, send
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
   const discoveryStart=performance.now();
   const trees=githubChecksums(process.env.HUB_GITHUB_CHECKSUMS);
-  const project=input?.version===2?await discoverProjects(input,trees.pin(retryRaw(send)),{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar,absent:trees.absent},warnOnError):null;
+  const descriptors=descriptorCache(process.env.HUB_DESCRIPTOR_CACHE,trees);
+  const project=input?.version===2?await discoverProjects(input,trees.pin(retryRaw(send)),{
+    safeSegment,root:s=>source(s,true).href,absent:trees.absent,cached:descriptors.read,
+    sidecar:(entry,alg,digest,request)=>verifySidecar(entry,alg,digest,request,trees)
+  },warnOnError):null;
   const files:ArtifactCandidate[]=project?.files??entries(input).map(({path,url})=>({path,sources:[{url,reason:'逐文件清单显式映射'}]}));
   console.info(`[timing] Source discovery: ${((performance.now()-discoveryStart)/1000).toFixed(2)} s (${input.projects?.length??0} projects, ${files.length} files)`);
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexPaths??[]]);
@@ -415,6 +419,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     if(hasEntry(dir)) throw Error('Output already exists');
     if(project?.hasPlatforms)writePlatformSelections(choices);
     if(cachePath)writeFileSync(cachePath,JSON.stringify(next));
+    if(project)descriptors.save();
     renameSync(staging,dir);
     console.info(`[timing] Hosting output: ${((performance.now()-outputStart)/1000).toFixed(2)} s`);
     return dir;
