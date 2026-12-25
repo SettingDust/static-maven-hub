@@ -125,10 +125,47 @@ async function responseDetail(res:Response){
   return JSON.stringify(detail.replace(/\s+/g,' ').trim().slice(0,600));
 }
 
+function fileMetrics(){
+  const jars={hits:0,reusedBytes:0,noEntry:0,optional:0,noStrongDigest:0,mismatch:0,downloads:0,bytes:0,missing:0,fallbacks:0};
+  const newHost=()=>({jarGets:0,sidecars:0,descriptors:0,missing:0,jarHeadersMs:0,sidecarHeadersMs:0,descriptorHeadersMs:0,jarBodyMs:0,bytes:0});
+  const hosts=new Map<string,ReturnType<typeof newHost>>();
+  function forHost(url:string){
+    const host=new URL(url).host;
+    if(!hosts.has(host))hosts.set(host,newHost());
+    return hosts.get(host)!;
+  }
+  function track(send:typeof fetch){
+    return (async(url:string,init:RequestInit)=>{
+      const row=forHost(url);
+      const kind=/\.sha(1|256)$/.test(url)?'sidecars':url.endsWith('.jar')?'jarGets':'descriptors';
+      row[kind]++;
+      const timer=kind==='sidecars'?'sidecarHeadersMs':kind==='jarGets'?'jarHeadersMs':'descriptorHeadersMs';
+      const start=performance.now();
+      try{
+        const response=await send(url,init);
+        if(response.status===404 || response.status===410){
+          row.missing++;
+          if(kind==='jarGets')jars.missing++;
+        }
+        return response;
+      }finally{row[timer]+=performance.now()-start;}
+    }) as typeof fetch;
+  }
+  function report(){
+    console.info(`[files] jars ${JSON.stringify(jars)}`);
+    for(const [host,row] of hosts){
+      const totals=Object.fromEntries(Object.entries(row).map(([key,value])=>[key,Math.round(value)]));
+      console.info(`[files] host ${JSON.stringify({host,...totals})}`);
+    }
+  }
+  return {jars,track,forHost,report};
+}
+
 // No local descriptor paths, ambient credentials, or redirects. Digest the
 // exact selected representation at build time; never write JAR bytes to disk.
 type CachedJar=Pick<Facts,'size'|'digests'>;
-async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile,previous?:CachedJar,allowMissing=false){
+async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:ReturnType<typeof fileMetrics>,platform?:PlatformFile,previous?:CachedJar,allowMissing=false){
+  const stats=metrics.jars;
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
   // A stale sidecar cannot establish that an optional author file still exists.
@@ -143,9 +180,16 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
      algorithms.every(alg=>new RegExp(`^[0-9a-f]{${{md5:32,sha1:40,sha256:64,sha512:128}[alg]}}$`).test(previous.digests[alg])) &&
      Number.isSafeInteger(previous.size) && previous.size>0 && (platform?.size===undefined || previous.size===platform.size) &&
      Object.entries(expected).every(([alg,digest])=>previous.digests[alg]===digest)){
+    stats.hits++;stats.reusedBytes+=previous.size;
     const path=join(pub,'maven',entry.path);mkdirSync(dirname(path),{recursive:true});
     for(const alg of ['sha1','sha256'])writeFileSync(path+'.'+alg,previous.digests[alg]+'\n',{flag:'wx'});
     return {size:previous.size,digests:previous.digests,checked:Object.keys(expected),moduleChecks:{}} as Facts;
+  }
+  if(jar){
+    if(!previous)stats.noEntry++;
+    else if(!platform && allowMissing)stats.optional++;
+    else if(!expected[identity])stats.noStrongDigest++;
+    else stats.mismatch++;
   }
   const res = await get(entry.url,send);
   if(allowMissing && (res.status===404 || res.status===410)){await res.body?.cancel();return null;}
@@ -156,17 +200,27 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
   const hashers=algorithms.map(a=>createHash(a)), parts: Uint8Array[] = [];
   let head=Buffer.alloc(0), tail=Buffer.alloc(0);
   let size = 0;
-  for await (const chunk of res.body) {
-    size += chunk.byteLength; for(const hash of hashers)hash.update(chunk);
-    if(jar){if(head.length<4)head=Buffer.concat([head,chunk.subarray(0,4-head.length)]);
-      const n=65557; tail=Buffer.concat([tail.subarray(Math.max(0,tail.length+chunk.length-n)),chunk.subarray(Math.max(0,chunk.length-n))]);}
-    if (!jar) {
-      if (size>8*1024*1024) throw Error(`Descriptor exceeds 8 MiB: ${entry.path}`);
-      parts.push(chunk);
+  const bodyStart=performance.now();
+  try{
+    for await (const chunk of res.body) {
+      size += chunk.byteLength; for(const hash of hashers)hash.update(chunk);
+      if(jar){if(head.length<4)head=Buffer.concat([head,chunk.subarray(0,4-head.length)]);
+        const n=65557; tail=Buffer.concat([tail.subarray(Math.max(0,tail.length+chunk.length-n)),chunk.subarray(Math.max(0,chunk.length-n))]);}
+      if (!jar) {
+        if (size>8*1024*1024) throw Error(`Descriptor exceeds 8 MiB: ${entry.path}`);
+        parts.push(chunk);
+      }
+    }
+  }finally{
+    if(jar){
+      const row=metrics.forHost(entry.url);
+      row.jarBodyMs+=performance.now()-bodyStart;
+      row.bytes+=size;stats.bytes+=size;
     }
   }
   const length=res.headers.get('content-length');
   if (!size || (length!==null && (!/^\d+$/.test(length) || Number(length)!==size))) throw Error(`Incomplete representation: ${entry.path}`);
+  if(jar)stats.downloads++;
   const path = join(pub,'maven',entry.path);
   mkdirSync(dirname(path),{recursive:true});
   const info: Facts={size,checked:[],moduleChecks:{},digests:Object.fromEntries(algorithms.map((a,i)=>[a,hashers[i].digest('hex')]))};
@@ -206,7 +260,8 @@ export async function generateHosting(manifestPath: string, output: string, send
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexPaths??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
-  const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):send(url,init);}) as typeof fetch:send;
+  const metrics=fileMetrics(),network=metrics.track(send);
+  const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):network(url,init);}) as typeof fetch:network;
   const staging=mkdtempSync(join(dirname(dir),'.hub-build-'));
   try {
     const pub=join(staging,'public'); mkdirSync(pub);
@@ -233,8 +288,11 @@ export async function generateHosting(manifestPath: string, output: string, send
       try{
         for(const selected of entry.sources){
           const {url,platform,optional}=selected;
-          const result=await materialize({path:entry.path,url},pub,selectedFetch,platform,previous[url],optional);
-          if(result)return {...result,selected};
+          const result=await materialize({path:entry.path,url},pub,selectedFetch,metrics,platform,previous[url],optional);
+          if(result){
+            if(selected!==entry.sources[0])metrics.jars.fallbacks++;
+            return {...result,selected};
+          }
         }
         return null;
       }
@@ -242,7 +300,7 @@ export async function generateHosting(manifestPath: string, output: string, send
         if(!warnOnError && !sourceAttachment(entry.path))throw error;
         omit(entry.path,error);return null;
       }
-    });
+    }).finally(metrics.report);
     const outputStart=performance.now();
     console.info(`[timing] File processing: ${((outputStart-filesStart)/1000).toFixed(2)} s`);
     for(const [i,result] of results.entries()){

@@ -121,12 +121,23 @@ test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({
   const path=first+'.jar';
   const updateChecksum=()=>a.files.set(path+'.sha256',Buffer.from(createHash('sha256').update(a.files.get(path)!).digest('hex')));
   const old=process.env.HUB_JAR_DIGEST_CACHE;
+  const log=console.info, summaries:any[]=[], hosts:any[]=[];
   try{
+    console.info=(line:string)=>{
+      if(line.startsWith('[files] jars '))summaries.push(JSON.parse(line.slice(13)));
+      if(line.startsWith('[files] host '))hosts.push(JSON.parse(line.slice(13)));
+    };
     process.env.HUB_JAR_DIGEST_CACHE=join(temp,'digests.json');
     updateChecksum();await build('cold');expect(a.hits).toContain('GET '+path);
     a.hits.length=0;await build('warm');expect(a.hits).not.toContain('GET '+path);expect(a.hits).not.toContain('HEAD '+path);
     expect(a.hits).toContain('GET '+path+'.sha256');
     a.files.set(path,a.variant);a.files.delete(path+'.sha1');updateChecksum();
     a.hits.length=0;await build('changed');expect(a.hits).toContain('GET '+path);
-  }finally{if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
+    expect(summaries.map(s=>[s.hits,s.downloads,s.bytes,s.missing])).toEqual([
+      [0,2,a.main.length+a.variant.length,1],[1,1,a.variant.length,1],[0,2,2*a.variant.length,1],
+    ]);
+    expect(summaries[1].reusedBytes).toBe(a.main.length);
+    expect(summaries[2].mismatch).toBe(1);
+    expect(hosts[1]).toMatchObject({host:'author.example',jarGets:2,sidecars:8,descriptors:0,bytes:a.variant.length});
+  }finally{console.info=log;if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
 }));
