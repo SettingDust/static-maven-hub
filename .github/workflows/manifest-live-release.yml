@@ -19,27 +19,67 @@ jobs:
     permissions:
       contents: read
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 50
     outputs:
       artifact: ${{ steps.upload.outputs.artifact-id }}
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         id: checkout
         continue-on-error: true
         with:
           ref: ${{ github.sha }}
-          path: source
           fetch-depth: 0
           persist-credentials: false
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
-        id: bun
+      - name: Check deployment inputs for a push or rescan registrations
+        id: change
         continue-on-error: true
         if: steps.checkout.outcome == 'success'
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          manifest=mappings/projects.json
+          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
+              git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
+              if git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- \
+                "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' \
+                .github/workflows/manifest-live.yml .github/workflows/manifest-live-release.yml; then
+                echo 'eligible=false' >> "$GITHUB_OUTPUT"
+                exit 0
+              else
+                status=$?
+                [[ "$status" == 1 ]] || exit "$status"
+              fi ;;
+            workflow_dispatch|schedule) ;;
+            *) exit 1 ;;
+          esac
+          [[ -f "$manifest" && ! -L "$manifest" ]]
+          jq -e '.version == 2 and (.projects | type == "array")' "$manifest" > /dev/null
+          echo 'eligible=true' >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        id: bun
+        continue-on-error: true
+        if: steps.change.outcome == 'success' && steps.change.outputs.eligible == 'true'
         with:
           bun-version: 1.4.2
           no-cache: true
+      - name: Run controlled tests
+        id: tests
+        continue-on-error: true
+        if: steps.bun.outcome == 'success' && steps.change.outputs.eligible == 'true'
+        run: bun test tests/manifest-live.test.ts tests/request-sync.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
+      - name: Exercise Hosting deployment offline
+        id: offline
+        continue-on-error: true
+        if: steps.tests.outcome == 'success' && steps.change.outputs.eligible == 'true'
+        run: python3 -IB tests/deploy-hosting.py
       - name: Restore verified JAR digests
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        if: steps.offline.outcome == 'success'
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/jar-digests.json
@@ -47,28 +87,27 @@ jobs:
           restore-keys: jar-digests-v1-
       - name: Restore Maven descriptor bytes
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4
+        if: steps.offline.outcome == 'success'
         continue-on-error: true
         with:
           path: ${{ runner.temp }}/descriptors.json
           key: maven-descriptors-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: maven-descriptors-v1-
       - name: Prefetch GitHub checksum metadata
-        if: steps.bun.outcome == 'success'
+        if: steps.offline.outcome == 'success'
         continue-on-error: true
-        working-directory: source
         env:
           GH_TOKEN: ${{ github.token }}
         run: bun run scripts/github-checksums.ts mappings/projects.json "$RUNNER_TEMP/github-checksums.json"
       - name: Build and verify deployable bytes
         id: candidate
         continue-on-error: true
-        if: steps.bun.outcome == 'success'
+        if: steps.offline.outcome == 'success'
         env:
           HUB_WARN_ON_ERROR: '1'
           HUB_JAR_DIGEST_CACHE: ${{ runner.temp }}/jar-digests.json
           HUB_GITHUB_CHECKSUMS: ${{ runner.temp }}/github-checksums.json
           HUB_DESCRIPTOR_CACHE: ${{ runner.temp }}/descriptors.json
-        working-directory: source
         shell: bash
         run: |
           set -euo pipefail

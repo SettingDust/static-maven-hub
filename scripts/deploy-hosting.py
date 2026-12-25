@@ -114,6 +114,12 @@ class Package:
         require(all('/maven/' + path in self.routes for path in selected), 'Selected JAR lacks redirect')
         self.samples = list(self.public_samples())
 
+    def content_id(self):
+        # Include the effective API configuration, including rule order, even if
+        # only the deployment code that translates firebase.json has changed.
+        identity = [SITE, self.meta['archive']['sha256'], self.config]
+        return digest(json.dumps(identity, sort_keys=True, separators=(',', ':')).encode())
+
     def public_samples(self):
         yield 'GET', '/', 200, None, self.files['public/index.html']
         for depth in (1, 2, 3):
@@ -159,6 +165,8 @@ class Cloud:
             require(not page.get('nextPageToken'), 'Incomplete release list')
             return None
         rel = releases[0]
+        if rel.get('type') == 'SITE_DISABLE':
+            return None
         def suffix(name, pattern):
             m = re.fullmatch(r'(?:projects/[^/]+/)?' + SITE_PATH + pattern + r'/([A-Za-z0-9._-]+)', name)
             require(m, 'Unexpected Hosting identity')
@@ -229,15 +237,25 @@ def deploy(package, source, cloud, seconds):
         require(package.commit == expected and package.meta['input']['path'] == INPUT, 'Unexpected candidate SHA/input')
         data = git(source, 'show', expected + ':' + INPUT)
         require(package.meta['input'] == dict(path=INPUT, size=len(data), sha256=digest(data)) and package.meta['tools']['packager']['sha256'] == digest(git(source, 'show', expected + ':scripts/candidate.ts')), 'Provenance mismatch')
-    marker = 'hub:' + uuid.uuid4().hex
-    version = cloud.upload(package, marker.split(':')[1], seconds)
-    with timed(seconds, 'Release'):
-        fresh(source, expected)
-        cloud.release(version, marker)
-        live = cloud.live()
-        require(live and live['version'] == version and live['message'] == marker, 'Released version not live')
+        current = cloud.live()
+        content = package.content_id()
+        unchanged = current and current['type'] == 'DEPLOY' and re.fullmatch(
+            rf"hub:v1:{content}:{re.escape(current['version'])}:[0-9a-f]{{32}}", current['message'] or '')
+    if unchanged:
+        print(f"[hosting] unchanged content={content} version={current['version']}; skipping upload and release", flush=True)
+    else:
+        intent = uuid.uuid4().hex
+        version = cloud.upload(package, intent, seconds)
+        marker = f'hub:v1:{content}:{version}:{intent}'
+        with timed(seconds, 'Release'):
+            fresh(source, expected)
+            cloud.release(version, marker)
+            live = cloud.live()
+            require(live and live['version'] == version and live['message'] == marker, 'Released version not live')
     with timed(seconds, 'Smoke'):
         cloud.smoke(package)
+        if unchanged:
+            require(cloud.live() == current, 'Live release changed during verification')
 
 
 if __name__ == '__main__':

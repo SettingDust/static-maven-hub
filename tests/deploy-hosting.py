@@ -113,8 +113,9 @@ class DeploymentTest(unittest.TestCase):
         self.package = pkg(self.root / 'candidate', self.sha, self.data, self.pack, b'home')
         self.cloud = Mock()
         self.cloud.upload.return_value = 'v1'
+        self.cloud.live.return_value = None
         def release(version, marker):
-            self.cloud.live.return_value = {'version': version, 'message': marker}
+            self.cloud.live.return_value = dict(type='DEPLOY', release='r1', version=version, message=marker)
         self.cloud.release.side_effect = release
         env = patch.dict(os.environ, GITHUB_SHA=self.sha)
         env.start()
@@ -131,6 +132,41 @@ class DeploymentTest(unittest.TestCase):
         d.deploy(self.package, self.source, self.cloud, {})
         self.cloud.release.assert_called_once()
         self.cloud.smoke.assert_called_once_with(self.package)
+
+    def test_unchanged_release_still_checks_public_site_and_live_identity(self):
+        d.deploy(self.package, self.source, self.cloud, {})
+        live = self.cloud.live.return_value
+        self.cloud.reset_mock()
+        d.deploy(self.package, self.source, self.cloud, {})
+        self.cloud.smoke.assert_called_once_with(self.package)
+        self.cloud.live.side_effect = [live, dict(live, release='r2')]
+        with self.assertRaisesRegex(ValueError, 'Live release changed'):
+            d.deploy(self.package, self.source, self.cloud, {})
+        self.cloud.live.side_effect = TimeoutError('Hosting unavailable')
+        with self.assertRaises(TimeoutError):
+            d.deploy(self.package, self.source, self.cloud, {})
+        self.cloud.upload.assert_not_called()
+        self.cloud.release.assert_not_called()
+
+    def test_only_matching_deployment_can_skip(self):
+        d.deploy(self.package, self.source, self.cloud, {})
+        live = self.cloud.live.return_value
+        changed = pkg(self.root / 'new', self.sha, self.data, self.pack, b'changed')
+        for case in ('legacy', 'rollback', 'different-version', 'archive', 'config'):
+            with self.subTest(case=case):
+                self.cloud.reset_mock()
+                self.cloud.live.return_value = live.copy()
+                if case == 'legacy':
+                    self.cloud.live.return_value['message'] = 'hub:' + '0' * 32
+                if case == 'rollback':
+                    self.cloud.live.return_value['type'] = 'ROLLBACK'
+                if case == 'different-version':
+                    self.cloud.live.return_value['version'] = 'v2'
+                if case == 'config':
+                    self.package.config['headers'].append({'glob': '**', 'headers': {'X-Test': '1'}})
+                d.deploy(changed if case == 'archive' else self.package, self.source, self.cloud, {})
+                self.cloud.upload.assert_called_once()
+                self.cloud.release.assert_called_once()
 
     def test_rejects_stale_and_partial_inputs(self):
         self.package.meta['input']['sha256'] = '0' * 64

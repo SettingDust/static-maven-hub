@@ -11,78 +11,11 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Validate manifest
+  release:
     if: >-
       github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' ||
       (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      eligible: ${{ steps.offline.outcome == 'success' && steps.change.outputs.eligible || 'false' }}
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-        id: checkout
-        continue-on-error: true
-        with:
-          ref: ${{ github.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Check deployment inputs for a push or rescan registrations
-        id: change
-        continue-on-error: true
-        if: steps.checkout.outcome == 'success'
-        shell: bash
-        env:
-          BEFORE: ${{ github.event.before }}
-        run: |
-          set -euo pipefail
-          manifest=mappings/projects.json
-          [[ "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
-          case "$GITHUB_EVENT_NAME" in
-            push)
-              [[ "$BEFORE" =~ ^[0-9a-f]{40}$ ]]
-              git merge-base --is-ancestor "$BEFORE" "$GITHUB_SHA"
-              if git diff --quiet --no-renames "$BEFORE" "$GITHUB_SHA" -- \
-                "$manifest" ':(top,glob)scripts/**' package.json ':(top,glob)bun.lock*' bunfig.toml .env ':(top,glob).env.*' \
-                .github/workflows/manifest-live.yml .github/workflows/manifest-live-release.yml; then
-                echo 'eligible=false' >> "$GITHUB_OUTPUT"
-                exit 0
-              else
-                status=$?
-                [[ "$status" == 1 ]] || exit "$status"
-              fi ;;
-            workflow_dispatch|schedule) ;;
-            *) exit 1 ;;
-          esac
-          [[ -f "$manifest" && ! -L "$manifest" ]]
-          jq -e '.version == 2 and (.projects | type == "array")' "$manifest" > /dev/null
-          echo 'eligible=true' >> "$GITHUB_OUTPUT"
-      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
-        id: bun
-        continue-on-error: true
-        if: steps.change.outcome == 'success' && steps.change.outputs.eligible == 'true'
-        with:
-          bun-version: 1.4.2
-          no-cache: true
-      - name: Run controlled tests
-        id: tests
-        continue-on-error: true
-        if: steps.bun.outcome == 'success' && steps.change.outputs.eligible == 'true'
-        run: bun test tests/manifest-live.test.ts tests/request-sync.test.ts tests/candidate.test.ts tests/firebase-projects.test.ts tests/platform-projects.test.ts tests/platform-candidate-e2e.test.ts
-      - name: Exercise Hosting deployment offline
-        id: offline
-        continue-on-error: true
-        if: steps.tests.outcome == 'success' && steps.change.outputs.eligible == 'true'
-        run: python3 -IB tests/deploy-hosting.py
-      - name: Report release warnings
-        if: "!cancelled() && contains(steps.*.outcome, 'failure')"
-        run: echo '::warning::A release step failed. Check its log before treating this run as a verified deployment.'
-
-  release:
-    needs: validate
-    if: needs.validate.outputs.eligible == 'true'
     permissions:
       contents: read
     concurrency:

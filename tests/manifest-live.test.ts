@@ -7,18 +7,43 @@ import {join, resolve} from 'node:path';
 const load = (name:string) => Bun.YAML.parse(readFileSync(new URL(`../.github/workflows/${name}.yml`, import.meta.url), 'utf8')) as any;
 const wf = load('manifest-live');
 const release = load('manifest-live-release');
-const gate = wf.jobs.validate.steps.find((s:any) => s.id === 'change');
+const {build,deploy} = release.jobs;
+const gate = build.steps.find((s:any) => s.id === 'change');
 
 test('only main pushes and explicit or scheduled main refreshes can enter the serialized release workflow', () => {
   expect(wf.on).toEqual({push:{branches:['main']}, workflow_dispatch:null, schedule:[{cron:'17 3 * * *'}]});
   expect(wf.permissions).toEqual({contents:'read'});
-  expect(wf.jobs.validate.if).toBe("github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))");
-  expect(wf.jobs.release.needs).toBe('validate');
-  expect(wf.jobs.release.if).toBe("needs.validate.outputs.eligible == 'true'");
+  expect(wf.jobs.release.if).toBe("github.repository == 'SettingDust/static-maven-hub' && github.ref == 'refs/heads/main' && (github.event_name == 'workflow_dispatch' || github.event_name == 'schedule' || (github.event_name == 'push' && !github.event.deleted && !github.event.created && !github.event.forced))");
+  expect(Object.keys(wf.jobs)).toEqual(['release']);
+  expect(wf.jobs.release.needs).toBeUndefined();
   expect(wf.jobs.release.concurrency).toEqual({group:'hosting-live-static-maven-hub',queue:'max'});
   expect(wf.jobs.release.uses).toBe('./.github/workflows/manifest-live-release.yml');
   expect(Object.keys(release.on)).toEqual(['workflow_call']);
-  expect(release.jobs.build.if.split(/\s*&&\s*/)).toEqual(wf.jobs.validate.if.split(/\s*&&\s*/));
+  expect(build.if).toBe(wf.jobs.release.if);
+});
+
+test('one checkout and Bun setup serve both validation and the gated candidate build', () => {
+  const {steps} = build;
+  const actions = (prefix:string) => steps.filter((s:any) => s.uses?.startsWith(prefix));
+  expect(actions('actions/checkout@')).toHaveLength(1);
+  expect(actions('oven-sh/setup-bun@')).toHaveLength(1);
+  const [checkout,change,bun,tests,offline] = steps;
+  expect(checkout.with).toEqual({ref:'${{ github.sha }}','fetch-depth':0,'persist-credentials':false});
+  expect(change).toBe(gate);
+  expect(change.if).toBe("steps.checkout.outcome == 'success'");
+  expect(bun.if).toBe("steps.change.outcome == 'success' && steps.change.outputs.eligible == 'true'");
+  expect(tests.run).toContain('bun test ');
+  expect(tests.if).toContain("steps.bun.outcome == 'success'");
+  expect(offline.run).toBe('python3 -IB tests/deploy-hosting.py');
+  expect(offline.if).toContain("steps.tests.outcome == 'success'");
+  const candidate = steps.findIndex((s:any) => s.id === 'candidate');
+  expect(candidate).toBeGreaterThan(4);
+  for (const step of steps.slice(5,candidate+1)) expect(step.if).toBe("steps.offline.outcome == 'success'");
+  for (const job of [build,deploy]) {
+    for (const step of job.steps.slice(0,-1)) expect(step['continue-on-error']).toBe(true);
+    expect(job.steps.at(-1).if).toBe("!cancelled() && contains(steps.*.outcome, 'failure')");
+    expect(job.steps.at(-1).run).toContain('::warning::');
+  }
 });
 
 test('the actual full-Git-diff gate catches late paths and reverts but skips docs-only successors', () => {
@@ -63,7 +88,6 @@ test('the actual full-Git-diff gate catches late paths and reverts but skips doc
 },60_000);
 
 test('candidate build is read-only and deploy consumes the exact immutable artifact', () => {
-  const {build,deploy} = release.jobs;
   expect(Object.keys(release.jobs)).toEqual(['build','deploy']);
   expect(deploy.needs).toBe('build');
   for (const job of [wf.jobs.release,build,deploy]) expect(job.permissions).toEqual({contents:'read'});
