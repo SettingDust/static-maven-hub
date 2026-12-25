@@ -143,10 +143,13 @@ test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({
   }finally{console.info=log;if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
 }));
 
-test('GitHub tree saves only proven sidecar reads and preserves all output bytes',()=>fixture(async({a,temp,manifest})=>{
+test('complete Git snapshot pins reads and avoids absent optional files without changing output',()=>fixture(async({a,temp,manifest})=>{
   const prefix='https://raw.githubusercontent.com/acme/lib/main/';
   writeFileSync(manifest,JSON.stringify(projectManifest(prefix)));
-  const send=((url:string)=>a.reply(url.slice(prefix.length),'GET')) as typeof fetch;
+  const commit='a'.repeat(40),treeSha='b'.repeat(40),pinned=prefix.replace('/main/',`/${commit}/`);
+  const branch={name:'main',commit:{sha:commit,commit:{tree:{sha:treeSha}}}};
+  let active=prefix;
+  const send=((url:string)=>{expect(url.startsWith(active)).toBe(true);return a.reply(url.slice(active.length),'GET');}) as typeof fetch;
   const build=(name:string)=>generateHosting(manifest,join(temp,name),send);
   const paths=a.entries.map(f=>f.path);
   for(const path of paths)for(const alg of ['sha1','sha256']){
@@ -156,16 +159,19 @@ test('GitHub tree saves only proven sidecar reads and preserves all output bytes
     sha:createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex')}));
   const roots=[prefix,prefix+'repo/'],file=join(temp,'trees.json');
   let calls=0;
-  const snapshot=async()=>writeFileSync(file,JSON.stringify(await checksumIndex(roots,(async()=>{
-    calls++;return Response.json({truncated:false,tree:tree()});
+  const snapshot=async()=>writeFileSync(file,JSON.stringify(await checksumIndex(roots,(async(url:string)=>{
+    calls++;if(url.endsWith('/branches/main'))return Response.json(branch);
+    expect(url).toBe(`https://api.github.com/repos/acme/lib/git/trees/${treeSha}?recursive=1`);
+    return Response.json({sha:treeSha,truncated:false,tree:tree()});
   }) as typeof fetch)));
   const old=process.env.HUB_GITHUB_CHECKSUMS,cache=process.env.HUB_JAR_DIGEST_CACHE;
   try{
     delete process.env.HUB_GITHUB_CHECKSUMS;process.env.HUB_JAR_DIGEST_CACHE=join(temp,'cache.json');
     const baseline=await build('baseline');a.hits.length=0;await build('warm');const before=a.hits.length;
-    await snapshot();expect(calls).toBe(1);process.env.HUB_GITHUB_CHECKSUMS=file;a.hits.length=0;
+    await snapshot();expect(calls).toBe(2);process.env.HUB_GITHUB_CHECKSUMS=file;a.hits.length=0;active=pinned;
     const optimized=await build('optimized');
-    expect(before-a.hits.length).toBe(8);
+    expect(before-a.hits.length).toBe(9);
+    expect(a.hits).not.toContain('GET '+first+'-sources.jar');
     for(const path of readdirSync(baseline,{recursive:true,withFileTypes:true})){
       if(path.isFile()){const file=join(path.parentPath,path.name);expect(readFileSync(file)).toEqual(readFileSync(optimized+file.slice(baseline.length)));}
     }
@@ -173,9 +179,15 @@ test('GitHub tree saves only proven sidecar reads and preserves all output bytes
     await expect(build('bad')).rejects.toThrow('checksum mismatch');
     a.files.delete(first+'.pom.sha1');a.files.delete(first+'.jar');await snapshot();
     await expect(build('removed')).rejects.toThrow('404');
-    for(const r of [Response.json({truncated:true,tree:tree()}),new Response(null,{status:403})]){
-      expect(await checksumIndex(roots,(async()=>r) as typeof fetch)).toEqual({});
+    const complete={sha:treeSha,truncated:false,tree:tree()};
+    for(const data of [{...complete,truncated:true},{...complete,sha:commit},{...complete,tree:[...tree(),{...tree()[0],mode:'120000'}]}]){
+      const index=await checksumIndex(roots,(async(url:string)=>Response.json(url.endsWith('/branches/main')?branch:data)) as typeof fetch);
+      expect(index).toEqual({});
     }
+    expect(await checksumIndex(roots,(async()=>new Response(null,{status:403})) as typeof fetch)).toEqual({});
+    writeFileSync(file,'{}');active=prefix;a.hits.length=0;
+    a.files.set(first+'.jar',a.main);await build('fallback');
+    expect(a.hits).toContain('GET '+first+'-sources.jar');
   }finally{
     if(old===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=old;
     if(cache===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=cache;

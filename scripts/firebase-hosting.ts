@@ -73,6 +73,7 @@ function get(url:string, send:typeof fetch) {
   return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
 }
 async function readSidecar(entry:Entry, alg:string, send:typeof fetch, trees?:ReturnType<typeof githubChecksums>, expected?:string) {
+  if(trees?.absent(entry.url+'.'+alg))return undefined;
   if(expected && trees?.matches(entry.url+'.'+alg,expected))return expected;
   const res=await get(entry.url+'.'+alg,send);
   if ([404,410].includes(res.status)) {await res.body?.cancel(); return undefined;}
@@ -171,6 +172,7 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:Retu
   const stats=metrics.jars;
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
+  if(jar && allowMissing && !platform && metrics.trees.absent(entry.url))return null;
   // A stale sidecar cannot establish that an optional author file still exists.
   const checkCache=jar && !platform && !allowMissing && previous && metrics.trees.canReuse(entry.url,previous.size);
   if(checkCache){
@@ -275,13 +277,13 @@ export async function generateHosting(manifestPath: string, output: string, send
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
   const discoveryStart=performance.now();
   const trees=githubChecksums(process.env.HUB_GITHUB_CHECKSUMS);
-  const project=input?.version===2?await discoverProjects(input,retryRaw(send),{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
+  const project=input?.version===2?await discoverProjects(input,trees.pin(retryRaw(send)),{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
   const files:ArtifactCandidate[]=project?.files??entries(input).map(({path,url})=>({path,sources:[{url,reason:'逐文件清单显式映射'}]}));
   console.info(`[timing] Source discovery: ${((performance.now()-discoveryStart)/1000).toFixed(2)} s (${input.projects?.length??0} projects, ${files.length} files)`);
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexPaths??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
-  const metrics=fileMetrics(trees),network=retryRaw(metrics.track(send));
+  const metrics=fileMetrics(trees),network=trees.pin(retryRaw(metrics.track(send)));
   const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):network(url,init);}) as typeof fetch:network;
   const staging=mkdtempSync(join(dirname(dir),'.hub-build-'));
   try {

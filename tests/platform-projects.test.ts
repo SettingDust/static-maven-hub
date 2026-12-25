@@ -49,6 +49,37 @@ async function fixture(run:(ctx:ReturnType<typeof setup>)=>Promise<void>){
   const dir=mkdtempSync(join(tmpdir(),'hub-platform-build-'));try{await run(setup(dir));}finally{rmSync(dir,{recursive:true,force:true});}
 }
 
+test('pinned Maven snapshots skip absent candidates, refresh late files and never fall through on 503',()=>fixture(async({a,authors,build,hits,dir,main,extra,special})=>{
+  const roots=['first','second'].map(repo=>`https://raw.githubusercontent.com/acme/${repo}/maven/`);
+  const sources=[...roots.map(root=>({type:'maven',root})),mr];
+  const second=authorFixture(),path=first+'.jar',file=join(dir,'snapshots.json');
+  a.files.delete(path);second.files.delete(path);
+  const previous=process.env.HUB_GITHUB_CHECKSUMS;
+  function refresh(commit:string){
+    const entries=roots.map((root,i)=>{
+      const repo=i?second:a;authors.set(root.replace('/maven/',`/${commit}/`),repo);
+      const tree=[...repo.files].map(([path,bytes])=>({type:'blob',mode:'100644',path,size:bytes.length,sha:'c'.repeat(40)}));
+      return [root,{commit,treeSha:commit,tree:{sha:commit,truncated:false,tree}}];
+    });
+    writeFileSync(file,JSON.stringify(Object.fromEntries(entries)));hits.length=0;
+  }
+  try{
+    process.env.HUB_GITHUB_CHECKSUMS=file;refresh('a'.repeat(40));
+    const fallback=await build('platform',sources);
+    expect(fallback.routes).toContain(main);expect(fallback.routes).toContain(extra);
+    expect(hits.filter(h=>h.includes('githubusercontent') && (h.endsWith(path) || h.endsWith(suffix) || h.endsWith('-sources.jar')))).toEqual([]);
+    second.files.set(path,second.main);const commit='b'.repeat(40);refresh(commit);
+    const restored=await build('restored',sources);
+    expect(restored.routes).toContain(roots[1]+path);expect(hits).not.toContain('GET '+main);
+    const url=roots[1].replace('/maven/',`/${commit}/`)+path;
+    special.set(url,()=>new Response(null,{status:503,headers:{'Retry-After':'0'}}));hits.length=0;
+    await expect(build('unavailable',sources)).rejects.toThrow('503');
+    expect(hits.filter(h=>h==='GET '+url)).toHaveLength(3);expect(hits).not.toContain('GET '+main);
+  }finally{
+    if(previous===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=previous;
+  }
+}));
+
 test('platform build publishes a thin XML POM; attachment and checksums ignore loader tags',()=>fixture(async({build,a,main,extra,releases})=>{
   const firstBuild=await build('first');expect(firstBuild.routes.sort()).toEqual([main,extra].sort());
   const browse='public/browse/org.example/demo/1.0/index.html';
