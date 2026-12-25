@@ -106,6 +106,27 @@ test('first eligible file wins over history and later duplicates each warn',()=>
     }
   }finally{console.warn=warn;}
 }));
+
+test('stale author checksums cannot hide a removed JAR or suppress duplicate warnings',()=>fixture(async({a,dir,build,hits,make,releases,names,main})=>{
+  const path=first+'.jar',old=process.env.HUB_JAR_DIGEST_CACHE,warn=console.warn;
+  const warnings:string[]=[];
+  try{
+    process.env.HUB_JAR_DIGEST_CACHE=join(dir,'cache.json');
+    a.files.set(path+'.sha256',Buffer.from(digest(a.main)));
+    await build('cold',[maven,mr]);
+    a.files.delete(path);hits.length=0;
+    const duplicate=make('r2');duplicate.files.pop();names.push('r2');releases.set('r2',duplicate);
+    console.warn=message=>{warnings.push(String(message));};
+    const site=await build('warm',[maven,mr]);
+    expect(site.routes).toContain(main);expect(site.routes).not.toContain(author+path);
+    expect(site.choices[path]).toContain('r1');
+    expect(hits.filter(hit=>hit.includes(author+path))).toEqual(['GET '+author+path]);
+    expect(warnings).toHaveLength(1);expect(warnings[0]).toContain(path);expect(warnings[0]).toContain('r2');
+  }finally{
+    console.warn=warn;
+    if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;
+  }
+}));
 test('applicable module facts are checked on platform fallback, never unselected byte claims',()=>fixture(async({a,build,releases,dir})=>{
   const release=releases.get('r1')!;release.files[0].hashes.sha1='0'.repeat(40);
   release.files[1].filename='demo-1.0-runtime.jar';a.files.delete(first+'-runtime.jar');
@@ -153,6 +174,14 @@ test('multiple Maven roots keep the first duplicate and fill missing files from 
   expect(site.routes).toContain(primary+first+'.jar');
   expect(site.routes).not.toContain(author+first+'.jar');
   expect(site.routes).toContain(author+first+'-runtime.jar');
+}));
+
+test('strict builds exclude empty versions even when both roots list them',()=>fixture(async({a,authors,build,hits})=>{
+  const root='https://second.example/repo/';authors.set(root,a);
+  for(const key of a.files.keys())if(key!==metadataPath)a.files.delete(key);
+  const site=await build('empty',[maven,{type:'maven',root}]);
+  expect(site.has(metadataPath)).toBe(false);expect(site.routes).toEqual([]);
+  expect(hits.filter(h=>h.includes('-sources.jar'))).toEqual([author,root].map(r=>'GET '+r+first+'-sources.jar'));
 }));
 
 test('failed platform GET reports its URL, HTTP status and upstream explanation',()=>fixture(async({build,special,main})=>{

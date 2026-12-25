@@ -65,6 +65,19 @@ async function unpack(r:Run){
   return {files,text,redirects,tarHash:m.archive.sha256};
 }
 type Package=Awaited<ReturnType<typeof unpack>>;
+
+// Share verified first-build artifacts only. Activation records belong to each scenario.
+type BaselineKind='mr'|'mixed';
+const baselines:Partial<Record<BaselineKind,ReturnType<typeof buildBaseline>>>={};
+async function baseline(kind:BaselineKind){
+  const {r,p}=await (baselines[kind]??=buildBaseline(kind));
+  return {r:{...r,state:mkdtempSync(join(tmp,'publisher-'))},p};
+}
+async function buildBaseline(kind:BaselineKind){
+  const r=run(kind,{});
+  return {r,p:await unpack(r)};
+}
+
 async function routes(p:Package,expected:Record<string,string>){
   expect(p.redirects.length).toBe(Object.keys(expected).length);
   // Exercise only loopback HTTP. The first hop reads the archive rules and static
@@ -104,7 +117,7 @@ async function thin(p:Package,optional:Record<string,string>){
 }
 
 test('pure MR: HEAD provenance, exact redirects, thin POM round-trip and loader-independent classifier',async()=>{
-  const expected={'.jar':primary,'-debug-symbols.jar':attachment}, r=run('mr',{}), p=await unpack(r);
+  const expected={'.jar':primary,'-debug-symbols.jar':attachment}, {r,p}=await baseline('mr');
   expect(r.hits(mrApi)).toBeGreaterThan(0);expect(r.hits(mrVersions)).toBeGreaterThan(0);await routes(p,expected);await thin(p,{name,description});
   const labels=await unpack(run('mr',{noLabels:true}));expect(labels.tarHash).toBe(p.tarHash);
   for(const fields of ['name','none'] as const){const variant=await unpack(run('mr',{fields}));await thin(variant,fields==='name'?{name}:{});}
@@ -117,12 +130,12 @@ test('pure CF: official URL only; refused, unknown and absent download URL leave
   }
 },240_000);
 test('mixed registration: author descriptors remain original, eligible author files return, absent POM is not synthesized',async()=>{
-  const p=await unpack(run('mixed',{}));await routes(p,{'.jar':primary,'-debug-symbols.jar':attachment});expect(await p.text('.pom')).toBe(pom);
+  const {p}=await baseline('mixed');await routes(p,{'.jar':primary,'-debug-symbols.jar':attachment});expect(await p.text('.pom')).toBe(pom);
   const recovered=await unpack(run('mixed',{authorMain:true}));await routes(recovered,{'.jar':author.root+base+'.jar','-debug-symbols.jar':attachment});expect(await recovered.text('.pom')).toBe(pom);
   const missing=await unpack(run('mixed',{noPom:true}));expect(await missing.text('.pom')).toBeUndefined();await routes(missing,{'.jar':primary,'-debug-symbols.jar':attachment});
 },180_000);
 test('removing all platform registrations validates the active release but drops its choices',async()=>{
-  const prev=run('mr',{}), p=await unpack(prev);
+  const {r:prev,p}=await baseline('mr');
   const previousSelections=readFileSync(join(prev.out,'selections.json'));
   expect(Object.keys(JSON.parse(previousSelections.toString()).choices).length).toBeGreaterThan(0);
   const activation=join(prev.state,site+'.activation.json');
@@ -154,7 +167,7 @@ test('after B activates a restored author attachment, C probes the author again 
   function activate(r:Run,p:Package,release:string){
     writeFileSync(join(r.state,site+'.activation.json'),JSON.stringify({version:1,site,release,archiveSha256:p.tarHash,selectionsSha256:hash('sha256',readFileSync(join(r.out,'selections.json')))}));
   }
-  const a=run('mixed',{}), pa=await unpack(a);await routes(pa,{'.jar':primary,'-debug-symbols.jar':attachment});activate(a,pa,'release-a');
+  const {r:a,p:pa}=await baseline('mixed');await routes(pa,{'.jar':primary,'-debug-symbols.jar':attachment});activate(a,pa,'release-a');
   const expected={'.jar':primary,'-debug-symbols.jar':recoveredAttachment};
   const b=run('mixed',{restoredAttachment:true},a), pb=await unpack(b);await routes(pb,expected);expect(b.hits(recoveredAttachment)).toBeGreaterThan(0);activate(b,pb,'release-b');
   const c=run('mixed',{restoredAttachment:true},b,'release-b');await routes(await unpack(c),expected);expect(c.hits(recoveredAttachment)).toBeGreaterThan(0);

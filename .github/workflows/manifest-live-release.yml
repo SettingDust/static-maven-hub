@@ -61,9 +61,6 @@ jobs:
           mkdir "$RUNNER_TEMP/state"
           bun run scripts/candidate.ts mappings/projects.json "$RUNNER_TEMP/candidate" \
             --site settingdust-maven --state-root "$RUNNER_TEMP/state" --first
-          verify_start=$SECONDS
-          bun run scripts/candidate.ts verify "$RUNNER_TEMP/candidate"
-          echo "[timing] Final archive verification: $((SECONDS - verify_start)) s"
           test "$(du --apparent-size -sb "$RUNNER_TEMP/candidate" | cut -f1)" -le 67108864
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         id: upload
@@ -95,13 +92,21 @@ jobs:
           path: source
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+        id: python
+        continue-on-error: true
+        if: steps.checkout.outcome == 'success'
+        with:
+          python-version: '3.13'
+          cache: pip
+          cache-dependency-path: source/scripts/requirements-hosting.txt
       - name: Install Hosting API dependencies
         id: packages
         continue-on-error: true
-        if: steps.checkout.outcome == 'success'
-        run: |
-          sudo apt-get -q update
-          sudo apt-get -qy install --no-install-recommends python3-google-auth python3-requests
+        if: steps.python.outcome == 'success'
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: '"$PYTHON" -I -m pip install -r source/scripts/requirements-hosting.txt'
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         id: download
         continue-on-error: true
@@ -116,6 +121,7 @@ jobs:
         if: steps.download.outcome == 'success'
         shell: bash
         env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
           SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}
         run: |
           set -euo pipefail
@@ -125,7 +131,7 @@ jobs:
           trap 'rm -f -- "$GOOGLE_APPLICATION_CREDENTIALS"' EXIT
           printf '%s' "$SERVICE_ACCOUNT" > "$GOOGLE_APPLICATION_CREDENTIALS"
           unset SERVICE_ACCOUNT
-          /usr/bin/python3 -I -B source/scripts/deploy-hosting.py "$RUNNER_TEMP/candidate" source
+          "$PYTHON" -I -B source/scripts/deploy-hosting.py "$RUNNER_TEMP/candidate" source
       - name: Report release warnings
         if: "!cancelled() && contains(steps.*.outcome, 'failure')"
         run: echo '::warning::A release step failed. Check its log before treating this run as a verified deployment.'

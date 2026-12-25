@@ -1,11 +1,13 @@
 import {parallelMap} from './parallel-map';
 import {releaseWarning} from './release-warning';
-import {authorRelease,authorVersions,versionIndex,type Entry,type Helpers} from './author-maven';
+import {authorRelease,authorVersions,type Helpers} from './author-maven';
 import {mrProjectRef,platformFiles,type PlatformFile} from './platform-api';
 import {readPlatformHistory} from './platform-state';
 import {canArchivePath} from './candidate';
 import {browseVersionUrl} from './public-browse';
 
+export type ArtifactSource={url:string,reason:string,choice?:string,platform?:PlatformFile,optional?:boolean};
+export type ArtifactCandidate={path:string,sources:ArtifactSource[]};
 type Platform=Parameters<typeof platformFiles>[0];
 const keys=(v:unknown,k:string[])=>!!v && typeof v==='object' && !Array.isArray(v) && JSON.stringify(Object.keys(v).sort())===JSON.stringify(k.sort());
 function registrations(raw:any,h:Helpers){
@@ -49,13 +51,6 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
   }
   const projects=registrations(raw,h),hasPlatforms=projects.some(p=>p.platforms.length);
   const history=hasPlatforms?readPlatformHistory():{};
-  function outputs(){
-    const files:Entry[]=[],indexes=new Map<string,Buffer>(),descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
-    const reasons=new Map<string,string>(),platform=new Map<string,PlatformFile>();
-    const jarSources=new Map<string,{url:string,reason:string,choice?:string,platform?:PlatformFile,optional?:boolean}[]>();
-    const choices:Record<string,string>=Object.create(null);
-    return {files,indexes,descriptors,reasons,platform,generated,choices,jarSources};
-  }
   const projectsFound=await parallelMap(projects,4,async ({group,artifact,roots,platforms})=>{
     const started=performance.now();
     const timings=new Map<string,{calls:number,ms:number}>();
@@ -66,8 +61,7 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
         total.calls++; total.ms+=performance.now()-start; timings.set(stage,total);
       }
     }
-    const result=outputs();
-    const {files,indexes,descriptors,reasons,platform,generated,choices}=result;
+    const files=new Map<string,ArtifactSource[]>(),descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
     const ga=group.replaceAll('.','/')+'/'+artifact,mixed=platforms.length>0;
     const versions=new Set<string>(), inventories=new Map<string,Set<string>>();
     for(const root of roots){
@@ -88,7 +82,6 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
       versions.add(f.version);const byName=offered.get(f.version)??new Map<string,PlatformFile[]>();offered.set(f.version,byName);
       const candidates=byName.get(f.classifier)??[];candidates.push(f);byName.set(f.classifier,candidates);
     }
-    const visible:string[]=[];
     // History contributes names only; never reuse an old URL or digest, or
     // resurrect a version absent from all current inventories.
     const remembered=new Map<string,Set<string>>();
@@ -101,57 +94,46 @@ export async function discoverProjects(raw:unknown,send:typeof fetch,h:Helpers,w
     }
     for(const version of versions){
       const prefix=`${ga}/${version}/`,stem=`${artifact}-${version}`,byName=offered.get(version)??new Map<string,PlatformFile[]>();
-      const first=files.length,authorPaths=new Set<string>();
       for(const root of roots){
         if(!mixed && !inventories.get(root)!.has(version))continue;
         const classifiers=new Set([...byName.keys(),...remembered.get(version)??[]]);
         const a=await discover(root+prefix,authorRelease(root,prefix,stem,[...classifiers],mixed || roots.length>1,send,h,measure),null);
         if(!a)continue;
         for(const f of a.files){
-          if(f.path.endsWith('.jar')){
-            const candidates=result.jarSources.get(f.path)??[];
-            const remember=[...classifiers].some(c=>c && f.path===prefix+stem+'-'+c+'.jar');
-            candidates.push({url:f.url,optional:mixed || roots.length>1 || f.path===prefix+stem+'-sources.jar',reason:a.reasons.get(f.path)!,choice:remember?JSON.stringify(['maven']):undefined});
-            result.jarSources.set(f.path,candidates);
+          const reason=a.reasons.get(f.path)!;
+          if(!f.path.endsWith('.jar')){
+            if(!files.has(f.path))files.set(f.path,[{url:f.url,reason}]);
+            continue;
           }
-          if(authorPaths.has(f.path))continue;
-          files.push(f);authorPaths.add(f.path);
-          const reason=a.reasons.get(f.path);if(reason)reasons.set(f.path,reason);
+          const sources=files.get(f.path)??[];
+          const remember=[...classifiers].some(c=>c && f.path===prefix+stem+'-'+c+'.jar');
+          sources.push({url:f.url,reason,optional:mixed || roots.length>1 || f.path===prefix+stem+'-sources.jar',
+            choice:remember?JSON.stringify(['maven']):undefined});
+          files.set(f.path,sources);
         }
         for(const [k,v] of a.descriptors)descriptors.set(k,v);
       }
       for(const [classifier,candidates] of byName){
         const path=prefix+stem+(classifier?'-'+classifier:'')+'.jar';
         const [chosen,...duplicates]=candidates;
-        const authorCandidates=result.jarSources.get(path);
-        if(authorCandidates){
-          authorCandidates.push({url:chosen.url,platform:chosen,choice:chosen.id,reason:'按来源及平台列表顺序选择的首个合格文件'});
-          continue;
-        }
         for(const duplicate of duplicates){
           releaseWarning(`Duplicate platform file for ${path}: keeping ${chosen.id}, skipping ${duplicate.id}`);
         }
-        files.push({path,url:chosen.url});platform.set(path,chosen);choices[path]=chosen.id;
-        reasons.set(path,'按来源及平台列表顺序选择的首个合格文件');
+        const sources=files.get(path)??[];
+        sources.push({url:chosen.url,platform:chosen,choice:chosen.id,reason:'按来源及平台列表顺序选择的首个合格文件'});
+        files.set(path,sources);
         if(!roots.length && !classifier)generated.set(prefix+stem+'.pom',thinPom(group,artifact,version,chosen));
       }
-      if(files.length!==first)visible.push(version);
     }
-    if(visible.length)indexes.set(ga+'/maven-metadata.xml',versionIndex(group,artifact,visible));
     const detail=Array.from(timings,([stage,{calls,ms}])=>`${stage}: ${(ms/1000).toFixed(2)} s (${calls} calls)`);
     console.info(`[timing] ${group}:${artifact} discovery: ${((performance.now()-started)/1000).toFixed(2)} s (${versions.size} versions) | ${detail.join(' | ')}`);
-    return result;
+    return {files,descriptors,generated,indexPath:ga+'/maven-metadata.xml'};
   });
-  const merged=outputs();
+  const files:ArtifactCandidate[]=[],descriptors=new Map<string,Buffer>(),generated=new Map<string,Buffer>();
   for(const result of projectsFound){
-    for(const file of result.files)merged.files.push(file);
-    Object.assign(merged.choices,result.choices);
-    for(const [path,candidates] of result.jarSources)merged.jarSources.set(path,candidates);
-    for(const [path,file] of result.platform)merged.platform.set(path,file);
-    for(const [path,reason] of result.reasons)merged.reasons.set(path,reason);
-    for(const key of ['indexes','descriptors','generated'] as const){
-      for(const [path,bytes] of result[key])merged[key].set(path,bytes);
-    }
+    for(const [path,sources] of result.files)files.push({path,sources});
+    for(const [url,bytes] of result.descriptors)descriptors.set(url,bytes);
+    for(const [path,bytes] of result.generated)generated.set(path,bytes);
   }
-  return {...merged,hasPlatforms};
+  return {files,descriptors,generated,hasPlatforms,indexPaths:projectsFound.filter(p=>p.files.size).map(p=>p.indexPath)};
 }

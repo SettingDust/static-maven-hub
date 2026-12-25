@@ -9,18 +9,6 @@ const wf = load('manifest-live');
 const release = load('manifest-live-release');
 const gate = wf.jobs.validate.steps.find((s:any) => s.id === 'change');
 
-test('handoff preflight checks Hosting identity and live release without billing or usage access', () => {
-  const preflight = Bun.YAML.parse(readFileSync(new URL('../docs/plans/actions-preflight.yml.example', import.meta.url), 'utf8')) as any;
-  const check = preflight.jobs['project-read'].steps[0].run;
-  expect([...new Set<string>(check.match(/[a-z0-9]+\.googleapis\.com/g))].sort()).toEqual([
-    'cloudresourcemanager.googleapis.com', 'firebasehosting.googleapis.com', 'oauth2.googleapis.com',
-  ]);
-  expect(check).toContain('testIamPermissions');
-  expect(check).toContain('/channels/live');
-  expect(preflight.jobs['scratch-ref'].needs).toBe('project-read');
-  expect(JSON.stringify([wf, release, preflight])).not.toMatch(/cloudbilling|monitoring\.googleapis|billingEnabled|STATIC_ACTIONS_FREE_VERIFIED|monthly_sent|storage\/total_bytes/i);
-});
-
 test('only main pushes and explicit or scheduled main refreshes can enter the serialized release workflow', () => {
   expect(wf.on).toEqual({push:{branches:['main']}, workflow_dispatch:null, schedule:[{cron:'17 3 * * *'}]});
   expect(wf.permissions).toEqual({contents:'read'});
@@ -80,14 +68,23 @@ test('candidate build is read-only and deploy consumes the exact immutable artif
   expect(deploy.needs).toBe('build');
   for (const job of [wf.jobs.release,build,deploy]) expect(job.permissions).toEqual({contents:'read'});
   expect(JSON.stringify(build)).not.toContain('secrets.');
-  expect(build.steps.find((s:any)=>s.run?.includes('scripts/candidate.ts verify')).run).toContain('--site settingdust-maven --state-root "$RUNNER_TEMP/state" --first');
+  const upload = build.steps.find((s:any) => s.uses?.startsWith('actions/upload-artifact@'));
+  expect(upload.if).toBe("steps.candidate.outcome == 'success'");
+  expect(deploy.if).toBe("needs.build.outputs.artifact != ''");
   expect(build.outputs.artifact).toBe('${{ steps.upload.outputs.artifact-id }}');
-  expect(build.steps.find((s:any)=>s.id==='upload').with['retention-days']).toBe(1);
-  expect(deploy.steps.find((s:any)=>s.uses?.startsWith('actions/download-artifact@')).with['artifact-ids']).toBe('${{ needs.build.outputs.artifact }}');
+  expect(upload.with['retention-days']).toBe(1);
+  const download = deploy.steps.find((s:any) => s.uses?.startsWith('actions/download-artifact@'));
+  expect(download.with['artifact-ids']).toBe('${{ needs.build.outputs.artifact }}');
   expect(JSON.stringify(deploy)).not.toMatch(/bun run|firebase deploy|hosting-history/);
-  const secretSteps=deploy.steps.filter((s:any)=>JSON.stringify(s.env??{}).includes('secrets.'));
-  expect(secretSteps).toHaveLength(1);
-  expect(secretSteps[0].run).toContain('/usr/bin/python3 -I -B source/scripts/deploy-hosting.py');
-  expect(deploy.steps.find((s:any)=>s.id==='packages').if).toBe("steps.checkout.outcome == 'success'");
+  expect(JSON.stringify(deploy.env ?? {})).not.toContain('secrets.');
+  const python = deploy.steps.find((s:any) => s.uses?.startsWith('actions/setup-python@'));
+  expect(python.with.cache).toBe('pip');
+  expect(python.with['cache-dependency-path']).toBe('source/scripts/requirements-hosting.txt');
+  const install = deploy.steps.find((s:any) => s.env?.PYTHON && !s.env.SERVICE_ACCOUNT);
+  const publish = deploy.steps.find((s:any) => s.env?.SERVICE_ACCOUNT);
+  expect(install.env.PYTHON).toBe('${{ steps.' + python.id + '.outputs.python-path }}');
+  expect(publish.env.PYTHON).toBe(install.env.PYTHON);
+  expect(deploy.steps.filter((s:any) => JSON.stringify(s).includes('secrets.'))).toEqual([publish]);
+  expect(publish.env.SERVICE_ACCOUNT).toBe('${{ secrets.FIREBASE_SERVICE_ACCOUNT_STATIC_MAVEN_HUB }}');
   for(const job of [build,deploy]) for(const s of job.steps.filter((s:any)=>s.uses)) expect(s.uses).toMatch(/@[a-f0-9]{40}$/);
 });

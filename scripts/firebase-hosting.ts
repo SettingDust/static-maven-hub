@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import {versionIndex} from './author-maven';
-import {discoverProjects} from './platform-projects';
+import {discoverProjects,type ArtifactCandidate,type ArtifactSource} from './platform-projects';
 import {writePlatformSelections} from './platform-state';
 import type {PlatformFile} from './platform-api';
 import {writeBrowse, type PublishedFile} from './public-browse';
@@ -131,7 +131,9 @@ type CachedJar=Pick<Facts,'size'|'digests'>;
 async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:PlatformFile,previous?:CachedJar,allowMissing=false){
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
-  if(jar && !platform){
+  // A stale sidecar cannot establish that an optional author file still exists.
+  const checkCache=jar && !platform && !allowMissing && previous;
+  if(checkCache){
     for(const alg of ['sha256','sha1']){
       const digest=await readSidecar(entry,alg,send);if(digest)expected[alg]=digest;
     }
@@ -182,12 +184,12 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,platform?:Pl
   if(platform || jar){
     if(platform?.size!==undefined && platform.size!==size)throw Error('Platform size mismatch: '+entry.path);
     for(const [alg,digest] of Object.entries(expected)){
-      if(!Object.hasOwn(info.digests,alg) || digest.toLowerCase()!==info.digests[alg])throw Error(`Platform ${alg} mismatch: ${entry.path}`);
+      if(!Object.hasOwn(info.digests,alg) || digest.toLowerCase()!==info.digests[alg])throw Error(platform?`Platform ${alg} mismatch: ${entry.path}`:`Author checksum mismatch: ${entry.path}.${alg}`);
       info.checked.push(alg);
     }
   }
   for(const alg of ['sha1','sha256']){
-    if(!jar && !platform && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
+    if(!platform && !checkCache && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
     writeFileSync(path+'.'+alg,info.digests[alg]+'\n',{flag:'wx'});
   }
   return info;
@@ -199,9 +201,9 @@ export async function generateHosting(manifestPath: string, output: string, send
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
   const discoveryStart=performance.now();
   const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
-  const files=project?.files??entries(input);
+  const files:ArtifactCandidate[]=project?.files??entries(input).map(({path,url})=>({path,sources:[{url,reason:'逐文件清单显式映射'}]}));
   console.info(`[timing] Source discovery: ${((performance.now()-discoveryStart)/1000).toFixed(2)} s (${input.projects?.length??0} projects, ${files.length} files)`);
-  validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexes.keys()??[]]);
+  validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexPaths??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
   const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):send(url,init);}) as typeof fetch:send;
@@ -209,7 +211,7 @@ export async function generateHosting(manifestPath: string, output: string, send
   try {
     const pub=join(staging,'public'); mkdirSync(pub);
     writeFileSync(join(pub,'404.html'),'<!doctype html><html lang="en"><meta charset="utf-8"><title>404 · Static Maven Hub</title><main><h1>404 · Resource not found</h1><a href="/">Browse the Maven catalog</a></main></html>\n');
-    const facts=new Map<string,Facts>();
+    const facts=new Map<string,Facts & {selected:ArtifactSource}>();
     const omitted=new Set<string>();
     function sourceAttachment(path:string){
       const parts=path.split('/');
@@ -218,7 +220,6 @@ export async function generateHosting(manifestPath: string, output: string, send
     function omit(path:string,error:unknown){
       releaseWarning(`Skipping ${path}: ${error instanceof Error?error.message:String(error)}`);
       omitted.add(path);facts.delete(path);
-      if(project)delete project.choices[path];
       for(const suffix of ['', '.sha1', '.sha256'])rmSync(join(pub,'maven',path+suffix),{force:true});
     }
     const cachePath=process.env.HUB_JAR_DIGEST_CACHE;
@@ -230,16 +231,10 @@ export async function generateHosting(manifestPath: string, output: string, send
     const filesStart=performance.now();
     const results=await parallelMap(files,4,async entry=>{
       try{
-        const sources=project?.jarSources.get(entry.path);
-        if(!sources || !project)return await materialize(entry,pub,selectedFetch,project?.platform.get(entry.path),previous[entry.url]);
-        for(const candidate of sources){
-          const selected={path:entry.path,url:candidate.url};
-          const facts=await materialize(selected,pub,selectedFetch,candidate.platform,previous[candidate.url],candidate.optional);
-          if(!facts)continue;
-          entry.url=candidate.url;
-          project.reasons.set(entry.path,candidate.reason);
-          if(candidate.choice)project.choices[entry.path]=candidate.choice;
-          return facts;
+        for(const selected of entry.sources){
+          const {url,platform,optional}=selected;
+          const result=await materialize({path:entry.path,url},pub,selectedFetch,platform,previous[url],optional);
+          if(result)return {...result,selected};
         }
         return null;
       }
@@ -252,8 +247,7 @@ export async function generateHosting(manifestPath: string, output: string, send
     console.info(`[timing] File processing: ${((outputStart-filesStart)/1000).toFixed(2)} s`);
     for(const [i,result] of results.entries()){
       if(!result)continue;
-      const entry=files[i];facts.set(entry.path,result);
-      if(entry.path.endsWith('.jar'))next[entry.url]={size:result.size,digests:result.digests};
+      facts.set(files[i].path,result);
     }
     for (const [module,info] of facts) for (const ref of info.refs||[]) {
       if(!ref || typeof ref.url!=='string' || !ref.url.split('/').every(safeSegment) || !ref.url.endsWith('.jar')){
@@ -277,11 +271,12 @@ export async function generateHosting(manifestPath: string, output: string, send
       const prefix=path.slice(0,path.lastIndexOf('/')+1);
       if(info.refs?.some(ref=>omitted.has(prefix+ref.url)))omit(path,'references an omitted artifact');
     }
-    const included=files.filter(entry=>facts.has(entry.path));
-    const published:PublishedFile[]=included.map(entry=>{
-      const {size,digests,checked,moduleChecks}=facts.get(entry.path)!;
-      return {path:entry.path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
-        source:new URL(entry.url).host,reason:project?.reasons.get(entry.path)??'逐文件清单显式映射'};
+    const choices:Record<string,string>=Object.create(null);
+    const published:PublishedFile[]=Array.from(facts,([path,{size,digests,checked,moduleChecks,selected}])=>{
+      if(path.endsWith('.jar'))next[selected.url]={size,digests};
+      if(selected.choice)choices[path]=selected.choice;
+      return {path,size,sha1:digests.sha1,sha256:digests.sha256,checked,moduleChecks,
+        source:new URL(selected.url).host,reason:selected.reason};
     });
     for(const [path,bytes] of project?.generated??[]){
       if(warnOnError && omitted.has(path.slice(0,-4)+'.jar'))continue;
@@ -290,33 +285,32 @@ export async function generateHosting(manifestPath: string, output: string, send
       writeFileSync(dest+'.sha1',sha1+'\n',{flag:'wx'});writeFileSync(dest+'.sha256',sha256+'\n',{flag:'wx'});
       published.push({path,size:bytes.length,sha1,sha256,checked:[],source:'仓库生成',reason:'仅平台来源的薄 POM'});
     }
-    if(warnOnError && project){
-      if(!published.length && input.projects.length)throw Error('No verified files remain to deploy');
+    const indexes=new Map<string,Buffer>();
+    if(project){
+      if(warnOnError && !published.length && input.projects.length)throw Error('No verified files remain to deploy');
       const versions=new Map<string,Set<string>>();
       for(const file of published){
         const parts=file.path.split('/');parts.pop();const version=parts.pop()!;
         const key=parts.join('/')+'/maven-metadata.xml';
         const visible=versions.get(key)??new Set<string>();visible.add(version);versions.set(key,visible);
       }
-      for(const key of project.indexes.keys()){
-        const visible=versions.get(key);
-        if(!visible){project.indexes.delete(key);continue;}
+      for(const [key,visible] of versions){
         const parts=key.split('/');parts.pop();const artifact=parts.pop()!;
-        project.indexes.set(key,versionIndex(parts.join('.'),artifact,visible));
+        indexes.set(key,versionIndex(parts.join('.'),artifact,visible));
       }
     }
-    for (const [path,bytes] of project?.indexes??[]) {
+    for(const [path,bytes] of indexes){
       const dst=join(pub,'maven',path);mkdirSync(dirname(dst),{recursive:true});writeFileSync(dst,bytes,{flag:'wx'});
       for(const alg of ['sha1','sha256'])writeFileSync(dst+'.'+alg,createHash(alg).update(bytes).digest('hex')+'\n',{flag:'wx'});
     }
-    writeBrowse(pub,published,project?.indexes);
-    const redirects=included.filter(f=>f.path.endsWith('.jar')).map(f=>({
-      regex:`^/maven/${f.path.replace(/[.+]/g,'\\$&')}$`, destination:f.url, type:302,
+    writeBrowse(pub,published,indexes);
+    const redirects=Array.from(facts).filter(([path])=>path.endsWith('.jar')).map(([path,{selected}])=>({
+      regex:`^/maven/${path.replace(/[.+]/g,'\\$&')}$`, destination:selected.url, type:302,
     }));
     const config={hosting:{public:'public',headers:[{glob:'**',headers:[{key:'Cache-Control',value:'no-store, max-age=0'}]}],redirects},emulators:{hosting:{host:'127.0.0.1',port:5000},ui:{enabled:false}}};
     writeFileSync(join(staging,'firebase.json'),JSON.stringify(config,null,2)+'\n');
     if(hasEntry(dir)) throw Error('Output already exists');
-    if(project?.hasPlatforms)writePlatformSelections(project.choices);
+    if(project?.hasPlatforms)writePlatformSelections(choices);
     if(cachePath)writeFileSync(cachePath,JSON.stringify(next));
     renameSync(staging,dir);
     console.info(`[timing] Hosting output: ${((performance.now()-outputStart)/1000).toFixed(2)} s`);
