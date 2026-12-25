@@ -3,7 +3,8 @@ import {mkdtempSync,readFileSync,writeFileSync,existsSync,readdirSync,rmSync} fr
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {createHash} from 'node:crypto';
-import {generateHosting} from '../scripts/firebase-hosting';
+import {generateHosting,retryRaw} from '../scripts/firebase-hosting';
+import {checksumIndex} from '../scripts/github-checksums';
 import {authorFixture,first,next,metadataPath,projectManifest} from './fixtures/static-author';
 
 const root='https://author.example/repo/';
@@ -141,3 +142,52 @@ test('reuse verified JAR only while upstream SHA-256 agrees',()=>fixture(async({
     expect(hosts[1]).toMatchObject({host:'author.example',jarGets:2,sidecars:8,descriptors:0,bytes:a.variant.length});
   }finally{console.info=log;if(old===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=old;}
 }));
+
+test('GitHub tree saves only proven sidecar reads and preserves all output bytes',()=>fixture(async({a,temp,manifest})=>{
+  const prefix='https://raw.githubusercontent.com/acme/lib/main/';
+  writeFileSync(manifest,JSON.stringify(projectManifest(prefix)));
+  const send=((url:string)=>a.reply(url.slice(prefix.length),'GET')) as typeof fetch;
+  const build=(name:string)=>generateHosting(manifest,join(temp,name),send);
+  const paths=a.entries.map(f=>f.path);
+  for(const path of paths)for(const alg of ['sha1','sha256']){
+    a.files.set(path+'.'+alg,Buffer.from(createHash(alg).update(a.files.get(path)!).digest('hex')));
+  }
+  const tree=()=>[...a.files].map(([path,b])=>({path,mode:'100644',type:'blob',size:b.length,
+    sha:createHash('sha1').update(`blob ${b.length}\0`).update(b).digest('hex')}));
+  const roots=[prefix,prefix+'repo/'],file=join(temp,'trees.json');
+  let calls=0;
+  const snapshot=async()=>writeFileSync(file,JSON.stringify(await checksumIndex(roots,(async()=>{
+    calls++;return Response.json({truncated:false,tree:tree()});
+  }) as typeof fetch)));
+  const old=process.env.HUB_GITHUB_CHECKSUMS,cache=process.env.HUB_JAR_DIGEST_CACHE;
+  try{
+    delete process.env.HUB_GITHUB_CHECKSUMS;process.env.HUB_JAR_DIGEST_CACHE=join(temp,'cache.json');
+    const baseline=await build('baseline');a.hits.length=0;await build('warm');const before=a.hits.length;
+    await snapshot();expect(calls).toBe(1);process.env.HUB_GITHUB_CHECKSUMS=file;a.hits.length=0;
+    const optimized=await build('optimized');
+    expect(before-a.hits.length).toBe(8);
+    for(const path of readdirSync(baseline,{recursive:true,withFileTypes:true})){
+      if(path.isFile()){const file=join(path.parentPath,path.name);expect(readFileSync(file)).toEqual(readFileSync(optimized+file.slice(baseline.length)));}
+    }
+    a.files.set(first+'.pom.sha1',Buffer.from('0'.repeat(40)));await snapshot();
+    await expect(build('bad')).rejects.toThrow('checksum mismatch');
+    a.files.delete(first+'.pom.sha1');a.files.delete(first+'.jar');await snapshot();
+    await expect(build('removed')).rejects.toThrow('404');
+    for(const r of [Response.json({truncated:true,tree:tree()}),new Response(null,{status:403})]){
+      expect(await checksumIndex(roots,(async()=>r) as typeof fetch)).toEqual({});
+    }
+  }finally{
+    if(old===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=old;
+    if(cache===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=cache;
+  }
+}));
+
+test('Raw retries transient failures with bounded waits and preserves final status',async()=>{
+  const url='https://raw.githubusercontent.com/acme/lib/main/file.jar';
+  for(const statuses of [[503,200],[429,503,503],[404],[410]]){
+    let calls=0;const waits:number[]=[];
+    const send=retryRaw((async()=>new Response(null,{status:statuses[calls++]})) as typeof fetch,async ms=>{waits.push(ms);});
+    expect((await send(url)).status).toBe(statuses.at(-1)!);expect(calls).toBe(statuses.length);
+    expect(waits.length).toBe(calls-1);
+  }
+});

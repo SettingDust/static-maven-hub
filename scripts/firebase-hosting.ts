@@ -1,3 +1,4 @@
+import {githubChecksums} from './github-checksums';
 import {parallelMap} from './parallel-map';
 import {releaseWarning} from './release-warning';
 import { createHash } from 'node:crypto';
@@ -71,7 +72,8 @@ type Facts = {size:number, digests:Record<string,string>, checked:string[], modu
 function get(url:string, send:typeof fetch) {
   return send(url,{method:'GET',redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
 }
-async function readSidecar(entry:Entry, alg:string, send:typeof fetch) {
+async function readSidecar(entry:Entry, alg:string, send:typeof fetch, trees?:ReturnType<typeof githubChecksums>, expected?:string) {
+  if(expected && trees?.matches(entry.url+'.'+alg,expected))return expected;
   const res=await get(entry.url+'.'+alg,send);
   if ([404,410].includes(res.status)) {await res.body?.cancel(); return undefined;}
   if (res.status!==200 || !res.body || res.headers.has('content-range')) {await res.body?.cancel(); throw Error(`Cannot verify ${entry.path}.${alg}: HTTP ${res.status}`);}
@@ -82,8 +84,8 @@ async function readSidecar(entry:Entry, alg:string, send:typeof fetch) {
   if(!new RegExp(`^[a-f0-9]{${alg==='sha256'?64:40}}$`,'i').test(digest) || extra.length || (label && label.replace(/^\*/,'')!==new URL(entry.url).pathname.split('/').at(-1))) throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
   return digest.toLowerCase();
 }
-async function verifySidecar(entry:Entry,alg:string,actual:string,send:typeof fetch){
-  const digest=await readSidecar(entry,alg,send);
+async function verifySidecar(entry:Entry,alg:string,actual:string,send:typeof fetch,trees?:ReturnType<typeof githubChecksums>){
+  const digest=await readSidecar(entry,alg,send,trees,actual);
   if(digest && digest!==actual)throw Error(`Author checksum mismatch: ${entry.path}.${alg}`);
   return !!digest;
 }
@@ -125,7 +127,7 @@ async function responseDetail(res:Response){
   return JSON.stringify(detail.replace(/\s+/g,' ').trim().slice(0,600));
 }
 
-function fileMetrics(){
+function fileMetrics(trees:ReturnType<typeof githubChecksums>){
   const jars={hits:0,reusedBytes:0,noEntry:0,optional:0,noStrongDigest:0,mismatch:0,downloads:0,bytes:0,missing:0,fallbacks:0};
   const newHost=()=>({jarGets:0,sidecars:0,descriptors:0,missing:0,jarHeadersMs:0,sidecarHeadersMs:0,descriptorHeadersMs:0,jarBodyMs:0,bytes:0});
   const hosts=new Map<string,ReturnType<typeof newHost>>();
@@ -152,13 +154,14 @@ function fileMetrics(){
     }) as typeof fetch;
   }
   function report(){
+    trees.report();
     console.info(`[files] jars ${JSON.stringify(jars)}`);
     for(const [host,row] of hosts){
       const totals=Object.fromEntries(Object.entries(row).map(([key,value])=>[key,Math.round(value)]));
       console.info(`[files] host ${JSON.stringify({host,...totals})}`);
     }
   }
-  return {jars,track,forHost,report};
+  return {jars,track,forHost,report,trees};
 }
 
 // No local descriptor paths, ambient credentials, or redirects. Digest the
@@ -169,10 +172,10 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:Retu
   const jar = entry.path.endsWith('.jar');
   const expected:Record<string,string>={...platform?.hashes};
   // A stale sidecar cannot establish that an optional author file still exists.
-  const checkCache=jar && !platform && !allowMissing && previous;
+  const checkCache=jar && !platform && !allowMissing && previous && metrics.trees.canReuse(entry.url,previous.size);
   if(checkCache){
     for(const alg of ['sha256','sha1']){
-      const digest=await readSidecar(entry,alg,send);if(digest)expected[alg]=digest;
+      const digest=await readSidecar(entry,alg,send,metrics.trees,previous.digests?.[alg]);if(digest)expected[alg]=digest;
     }
   }
   const identity=expected.sha512?'sha512':'sha256';
@@ -243,10 +246,27 @@ async function materialize(entry:Entry,pub:string,send:typeof fetch,metrics:Retu
     }
   }
   for(const alg of ['sha1','sha256']){
-    if(!platform && !checkCache && await verifySidecar(entry,alg,info.digests[alg],send))info.checked.push(alg);
+    if(!platform && !checkCache && await verifySidecar(entry,alg,info.digests[alg],send,metrics.trees))info.checked.push(alg);
     writeFileSync(path+'.'+alg,info.digests[alg]+'\n',{flag:'wx'});
   }
   return info;
+}
+
+// Only retry transient Raw failures. Never turn a timeout or 503 into evidence of absence.
+export function retryRaw(send:typeof fetch,wait=(ms:number)=>Bun.sleep(ms)){
+  return (async(url:string,init:RequestInit)=>{
+    if(!url.startsWith('https://raw.githubusercontent.com/'))return send(url,init);
+    for(let attempt=0;;attempt++){
+      const r=await send(url,init);
+      if(attempt===2 || ![429,502,503,504].includes(r.status))return r;
+      const header=r.headers.get('retry-after');
+      const delay=header===null ? 500*2**attempt+Math.random()*250 : /^\d+$/.test(header)?Number(header)*1000:Date.parse(header)-Date.now();
+      if(!Number.isFinite(delay) || delay>10000)return r;
+      await r.body?.cancel();
+      console.info(`[raw] HTTP ${r.status}, retry ${attempt+1}`);
+      await wait(Math.max(0,delay));
+    }
+  }) as typeof fetch;
 }
 
 export async function generateHosting(manifestPath: string, output: string, send = fetch, warnOnError = false): Promise<string> {
@@ -254,13 +274,14 @@ export async function generateHosting(manifestPath: string, output: string, send
   if (hasEntry(dir)) throw Error('Output must be a new directory');
   const input=JSON.parse(readFileSync(manifestPath,'utf8'));
   const discoveryStart=performance.now();
-  const project=input?.version===2?await discoverProjects(input,send,{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
+  const trees=githubChecksums(process.env.HUB_GITHUB_CHECKSUMS);
+  const project=input?.version===2?await discoverProjects(input,retryRaw(send),{safeSegment,root:s=>source(s,true).href,sidecar:verifySidecar},warnOnError):null;
   const files:ArtifactCandidate[]=project?.files??entries(input).map(({path,url})=>({path,sources:[{url,reason:'逐文件清单显式映射'}]}));
   console.info(`[timing] Source discovery: ${((performance.now()-discoveryStart)/1000).toFixed(2)} s (${input.projects?.length??0} projects, ${files.length} files)`);
   validateTree([...files.map(f=>f.path),...project?.generated.keys()??[],...project?.indexPaths??[]]);
   // Reuse the exact module representation used for discovery; its sidecars
   // and all referenced JAR bytes are independently checked by the v1 packer.
-  const metrics=fileMetrics(),network=metrics.track(send);
+  const metrics=fileMetrics(trees),network=retryRaw(metrics.track(send));
   const selectedFetch=project?((url:string,init:RequestInit)=>{const b=project.descriptors.get(url);return b?Promise.resolve(new Response(b)):network(url,init);}) as typeof fetch:network;
   const staging=mkdtempSync(join(dirname(dir),'.hub-build-'));
   try {

@@ -45,6 +45,13 @@ jobs:
           path: ${{ runner.temp }}/jar-digests.json
           key: jar-digests-v1-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: jar-digests-v1-
+      - name: Prefetch GitHub checksum metadata
+        if: steps.bun.outcome == 'success'
+        continue-on-error: true
+        working-directory: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bun run scripts/github-checksums.ts mappings/projects.json "$RUNNER_TEMP/github-checksums.json"
       - name: Build and verify deployable bytes
         id: candidate
         continue-on-error: true
@@ -52,6 +59,7 @@ jobs:
         env:
           HUB_WARN_ON_ERROR: '1'
           HUB_JAR_DIGEST_CACHE: ${{ runner.temp }}/jar-digests.json
+          HUB_GITHUB_CHECKSUMS: ${{ runner.temp }}/github-checksums.json
         working-directory: source
         shell: bash
         run: |
