@@ -179,6 +179,11 @@ test('complete Git snapshot pins reads and avoids absent optional files without 
     await expect(build('bad')).rejects.toThrow('checksum mismatch');
     a.files.delete(first+'.pom.sha1');a.files.delete(first+'.jar');await snapshot();
     await expect(build('removed')).rejects.toThrow('404');
+    a.files.delete(first+'.pom');await snapshot();a.hits.length=0;
+    await expect(build('required-pom')).rejects.toThrow('404');
+    expect(a.hits).toContain('GET '+first+'.pom');
+    a.files.set(first+'.pom',a.entries.find(f=>f.path===first+'.pom')!.bytes);
+    a.files.delete(first+'.module');
     const complete={sha:treeSha,truncated:false,tree:tree()};
     for(const data of [{...complete,truncated:true},{...complete,sha:commit},{...complete,tree:[...tree(),{...tree()[0],mode:'120000'}]}]){
       const index=await checksumIndex(roots,(async(url:string)=>Response.json(url.endsWith('/branches/main')?branch:data)) as typeof fetch);
@@ -188,6 +193,7 @@ test('complete Git snapshot pins reads and avoids absent optional files without 
     writeFileSync(file,'{}');active=prefix;a.hits.length=0;
     a.files.set(first+'.jar',a.main);await build('fallback');
     expect(a.hits).toContain('GET '+first+'-sources.jar');
+    expect(a.hits).toContain('GET '+first+'.module');
   }finally{
     if(old===undefined)delete process.env.HUB_GITHUB_CHECKSUMS;else process.env.HUB_GITHUB_CHECKSUMS=old;
     if(cache===undefined)delete process.env.HUB_JAR_DIGEST_CACHE;else process.env.HUB_JAR_DIGEST_CACHE=cache;

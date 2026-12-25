@@ -54,6 +54,7 @@ test('pinned Maven snapshots skip absent candidates, refresh late files and neve
   const sources=[...roots.map(root=>({type:'maven',root})),mr];
   const second=authorFixture(),path=first+'.jar',file=join(dir,'snapshots.json');
   a.files.delete(path);second.files.delete(path);
+  a.files.delete(first+'.pom');a.files.delete(first+'.module');
   const previous=process.env.HUB_GITHUB_CHECKSUMS;
   function refresh(commit:string){
     const entries=roots.map((root,i)=>{
@@ -67,10 +68,18 @@ test('pinned Maven snapshots skip absent candidates, refresh late files and neve
     process.env.HUB_GITHUB_CHECKSUMS=file;refresh('a'.repeat(40));
     const fallback=await build('platform',sources);
     expect(fallback.routes).toContain(main);expect(fallback.routes).toContain(extra);
+    for(const ext of ['.pom','.module']){
+      expect(a.hits).not.toContain('GET '+first+ext);
+      expect(second.hits).toContain('GET '+first+ext);
+      expect(fallback.bytes(first+ext)).toEqual(second.files.get(first+ext)!);
+    }
+    expect(fallback.routes).toContain(roots[1]+first+'-runtime.jar');
     expect(hits.filter(h=>h.includes('githubusercontent') && (h.endsWith(path) || h.endsWith(suffix) || h.endsWith('-sources.jar')))).toEqual([]);
+    a.files.set(first+'-sources.jar',a.variant);
     second.files.set(path,second.main);const commit='b'.repeat(40);refresh(commit);
     const restored=await build('restored',sources);
     expect(restored.routes).toContain(roots[1]+path);expect(hits).not.toContain('GET '+main);
+    expect(restored.routes).toContain(roots[0]+first+'-sources.jar');
     const url=roots[1].replace('/maven/',`/${commit}/`)+path;
     special.set(url,()=>new Response(null,{status:503,headers:{'Retry-After':'0'}}));hits.length=0;
     await expect(build('unavailable',sources)).rejects.toThrow('503');

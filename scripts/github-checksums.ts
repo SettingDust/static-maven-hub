@@ -60,7 +60,7 @@ export function githubChecksums(path?:string){
     const path=url.slice(prefix.length);
     return {blob:snapshot.files.get(path),pinned:`https://raw.githubusercontent.com/${repo}/${snapshot.commit}/${path}`};
   }
-  let avoided=0,missingJars=0,missingChecksums=0;
+  let avoided=0,missingJars=0,missingChecksums=0,missingPoms=0,missingModules=0;
   return {
     // Pin build reads only. The public route and cache key retain the registered URL.
     pin(send:typeof fetch){
@@ -72,7 +72,10 @@ export function githubChecksums(path?:string){
     absent(url:string){
       const match=lookup(url);
       if(!match || match.blob)return false;
-      if(url.endsWith('.jar'))missingJars++;else missingChecksums++;
+      if(url.endsWith('.jar'))missingJars++;
+      else if(url.endsWith('.pom'))missingPoms++;
+      else if(url.endsWith('.module'))missingModules++;
+      else missingChecksums++;
       return true;
     },
     canReuse(url:string,size:number){
@@ -89,6 +92,7 @@ export function githubChecksums(path?:string){
       if(!path)return;
       console.info(`[trees] checksum requests avoided=${avoided}`);
       console.info(`[trees] snapshots=${snapshots.size} missingJarGetsAvoided=${missingJars} missingChecksumGetsAvoided=${missingChecksums}`);
+      console.info(`[trees] missingPomGetsAvoided=${missingPoms} missingModuleGetsAvoided=${missingModules}`);
     }
   };
 }

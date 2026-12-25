@@ -4,6 +4,7 @@ import {createHash} from 'node:crypto';
 
 export type Entry={path:string,url:string};
 export type Helpers={safeSegment:(s:string)=>boolean, root:(s:unknown)=>string,
+  absent?:(url:string)=>boolean,
   sidecar:(entry:Entry,alg:string,digest:string,send:typeof fetch)=>Promise<unknown>};
 async function request(url:string,method:'GET',send:typeof fetch,optional:boolean) {
   const r=await send(url,{method,redirect:'manual',credentials:'omit',headers:{'Accept-Encoding':'identity'},signal:AbortSignal.timeout(120_000)});
@@ -90,12 +91,19 @@ export async function authorRelease(root:string,base:string,stem:string,classifi
   const add=(name:string,why:string,b?:Buffer)=>{
     const path=base+name,url=root+path;files.push({path,url});reasons.set(path,why);if(b)descriptors.set(url,b);
   };
-  const descriptor=async(name:string,optional:boolean)=>{const url=root+base+name,r=await request(url,'GET',send,optional);return r ? bytes(r,url) : null;};
-  const pom=stem+'.pom',original=await measure('POM GET',()=>descriptor(pom,mixed));
+  const descriptor=(name:string,optional:boolean,stage:string)=>{
+    const url=root+base+name;
+    if(optional && h.absent?.(url))return null;
+    return measure(stage,async()=>{
+      const r=await request(url,'GET',send,optional);
+      return r ? bytes(r,url) : null;
+    });
+  };
+  const pom=stem+'.pom',original=await descriptor(pom,mixed,'POM GET');
   if(original)add(pom,'已确认作者原始 POM',original);
   const jars=new Map<string,string>();
   if(!original || !isPomPackaging(original))jars.set(stem+'.jar','作者标准主包');
-  const moduleName=stem+'.module',mod=await measure('Gradle module GET',()=>descriptor(moduleName,true));
+  const moduleName=stem+'.module',mod=await descriptor(moduleName,true,'Gradle module GET');
   if(mod){
     const g=JSON.parse(decode(mod));if(g?.formatVersion!=='1.1'||!Array.isArray(g.variants))throw Error('Invalid Gradle metadata');
     for(const variant of g.variants){
